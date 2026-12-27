@@ -1,0 +1,13 @@
+{
+  "name": "jupyter-ai-runner-browser-tests",
+  "private": true,
+  "type": "module",
+  "description": "Headless-browser feature tests for the jupyter-ai-runner JupyterLab stack",
+  "scripts": {
+    "test": "node browser_tests.mjs",
+    "explore": "node browser_tests.mjs --explore"
+  },
+  "devDependencies": {
+    "playwright": "latest"
+  }
+}

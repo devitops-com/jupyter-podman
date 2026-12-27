@@ -1,0 +1,5 @@
+backups/
+data/
+claude-data/
+# runtime state, not project source
+work/
