@@ -64,6 +64,12 @@ RUN python /opt/patches/jsd295_hotfix.py
 # are merged by entrypoint.sh at startup.)
 RUN claude mcp add --scope user jupyter -- /opt/venv/bin/jupyter-server-mcp-proxy
 
+# The build-time ~/.claude.json (user-scope MCP registration) is the seed for
+# the persistent copy: entrypoint.sh copies it to /claude-state/claude.json on
+# first start and symlinks ~/.claude.json there, so onboarding/trust state
+# survives container restarts (--rm wipes the image copy otherwise).
+RUN mv /root/.claude.json /opt/claude-json-seed.json
+
 # --- Jupyter config + workspace instructions -------------------------------
 COPY config /opt/config
 ENV JUPYTER_CONFIG_DIR=/opt/config

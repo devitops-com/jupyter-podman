@@ -277,8 +277,10 @@ run with `JUPYTER_TOKEN` and/or `TLS=1`.
   (fileid DB, secrets, runtime files): JupyterLab UI settings and workspaces
   live in the browser's localStorage, keyed by origin, so keep the origin
   stable (http vs https is a different origin) or they will appear lost.
-- **Persisted claude transcripts:** `run.sh` mounts `container/claude-data` at
-  `/claude-state` and the entrypoint points `~/.claude/projects` at it, so the
-  agent's conversation transcripts survive container restarts. Settings,
-  `CLAUDE.md`, and plugins stay ephemeral by design (re-copied / re-installed
-  at startup). `claude-data/` is git-ignored.
+- **Persisted claude state:** `run.sh` mounts `container/claude-data` at
+  `/claude-state`; the entrypoint symlinks `~/.claude` and `~/.claude.json`
+  into it, so onboarding/configuration state, history, and the agent's
+  conversation transcripts survive container restarts (they used to reset,
+  re-asking the setup questions every time). `settings.json` and `CLAUDE.md`
+  are still re-copied from the host mount at startup (host is source of
+  truth). `claude-data/` is git-ignored.

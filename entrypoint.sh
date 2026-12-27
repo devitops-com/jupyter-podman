@@ -31,22 +31,39 @@ cd "$WORK_DIR"
 # READ-ONLY at /opt/host-claude-config; copy settings.json into ~/.claude so the
 # agent inherits host settings (model, modelSettings, env — including the auth
 # token and base URL — theme, statusLine) while the host dir is never written to
-# (no concurrent-write conflict with a live host session). Runtime state
-# (sessions, history) is created fresh and vanishes with --rm; ~/.claude.json
-# carries only the build-time MCP registration (see Containerfile).
+# (no concurrent-write conflict with a live host session). Everything else in
+# ~/.claude (sessions, history, onboarding state) and ~/.claude.json persists
+# across restarts via /claude-state — see the persistence block below.
 # plugins/ is NOT copied (its installed_plugins.json holds host-absolute paths);
 # the worktrees plugin is installed fresh from the mounted repo below.
 HOST_CLAUDE_SRC="/opt/host-claude-config"
+# --- persist claude state across restarts ------------------------------------
+# ~/.claude and ~/.claude.json live in the ephemeral container fs; --rm wiped
+# them, so every restart re-asked the onboarding/configuration questions.
+# Point both at the host-mounted claude-state dir: everything except
+# settings.json (re-copied from the host mount below — host is source of
+# truth) persists: onboarding state, history, plugins, projects.
+CLAUDE_PERSIST="/claude-state/claude-home"
+mkdir -p "$CLAUDE_PERSIST"
+# one-time migration: transcripts used to live directly under /claude-state
+if [ -d /claude-state/projects ] && [ ! -d "$CLAUDE_PERSIST/projects" ]; then
+    mv /claude-state/projects "$CLAUDE_PERSIST/projects"
+fi
+if [ -d "${HOME}/.claude" ] && [ ! -L "${HOME}/.claude" ]; then
+    # The image carries a real ~/.claude from the build-time `claude mcp add`
+    # init (backups/ etc.); ln would create the link INSIDE such a directory.
+    # Drop the init leftovers and link properly.
+    rm -rf "${HOME}/.claude"
+fi
+ln -sfn "$CLAUDE_PERSIST" "${HOME}/.claude"
 CLAUDE_DIR="${HOME}/.claude"
-mkdir -p "$CLAUDE_DIR"
-# --- persist the agent's conversation transcripts ----------------------------
-# ~/.claude/projects holds the claude session transcripts; the container fs is
-# ephemeral (--rm), so run.sh mounts a host dir at /claude-state and points
-# projects/ at it. Settings/CLAUDE.md/plugins stay ephemeral by design (they
-# are re-copied / re-installed at startup). Without the mount, /claude-state
-# is created inside the container — ephemeral, degrades gracefully.
-mkdir -p /claude-state/projects
-ln -sfn /claude-state/projects "$CLAUDE_DIR/projects"
+# ~/.claude.json: seed the persistent copy from the build-time seed (MCP
+# registration) on first start, then symlink home to it.
+CLAUDE_JSON_PERSIST="/claude-state/claude.json"
+if [ ! -f "$CLAUDE_JSON_PERSIST" ] && [ -f /opt/claude-json-seed.json ]; then
+    cp /opt/claude-json-seed.json "$CLAUDE_JSON_PERSIST"
+fi
+ln -sfn "$CLAUDE_JSON_PERSIST" "${HOME}/.claude.json"
 if [ -f "$HOST_CLAUDE_SRC/settings.json" ]; then
     cp "$HOST_CLAUDE_SRC/settings.json" "$CLAUDE_DIR/settings.json"
     echo "[entrypoint] copied host settings.json -> ${CLAUDE_DIR}/settings.json (host dir read-only)"
