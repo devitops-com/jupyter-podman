@@ -1,0 +1,6 @@
+/* A terminal in the right sidebar is the chat with the agent (labconfig/default_setting_overrides.json puts it there).
+   JupyterLab gives it 240 px, about 30 characters. This is about 70; dragging the sidebar's edge makes it wider.
+   JupyterLab works out the sidebar's least width from the panel it shows, so the other panels keep theirs. */
+#jp-right-stack .jp-Terminal {
+  min-width: 560px;
+}

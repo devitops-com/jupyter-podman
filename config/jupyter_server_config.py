@@ -98,6 +98,17 @@ with open(_key_file, "rb") as _f:
 # memory, until the container stops.
 c.YRoomManager.auto_free_interval = 10**9
 
+# --- the chat beside the notebook ---------------------------------------------
+# A terminal, where the researcher talks to the agent, opens in the right sidebar
+# (labconfig/default_setting_overrides.json) and not as one more tab over the
+# notebook. As a split of the main area it would not stay visible: a notebook
+# that the agent opens goes on top of whatever has the focus there.
+# custom/custom.css makes that sidebar wide enough for an agent, and the extension
+# jupyter-podman-chat-focus keeps the keyboard in the chat when the agent opens or
+# runs a notebook.
+c.LabApp.custom_css = True
+c.LabApp.extra_labextensions_path = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "labextensions")]
+
 # --- the agents, in the chat panel and in terminals ---------------------------
 # The chat panel offers every agent it finds a program for: OpenCode and Pi, and
 # Copilot where it has been installed. Without a default the first message goes

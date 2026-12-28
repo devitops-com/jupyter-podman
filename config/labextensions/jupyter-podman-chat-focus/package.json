@@ -1,0 +1,13 @@
+{
+  "name": "jupyter-podman-chat-focus",
+  "version": "0.1.0",
+  "description": "Keyboard focus stays in the chat when the agent opens or runs a notebook",
+  "license": "MIT",
+  "jupyterlab": {
+    "extension": true,
+    "_build": {
+      "load": "static/remoteEntry.js",
+      "extension": "./extension"
+    }
+  }
+}

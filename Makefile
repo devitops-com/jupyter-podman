@@ -76,7 +76,7 @@ logs: ## the server's log, followed until Ctrl-C
 
 ##@ Test
 
-.PHONY: test test-image test-unit test-release test-agents test-browser
+.PHONY: test test-image test-unit test-release test-agents test-browser test-chat
 test: test-image test-unit test-release ## the three below: no network, about two minutes (with -j: one)
 #: [IMAGE]
 test-image: ## the running image: notebooks, both agents, the chat, the stop (tests/image.sh)
@@ -94,6 +94,9 @@ test-agents: ## install-agent with the vendors' real agents, and their updates: 
 test-browser: ## JupyterLab in a headless browser, against the running service (tests/browser/run.sh)
 #: [URL]
 	tests/browser/run.sh "$(URL)"
+test-chat: ## the chat beside the notebook, in a headless browser and a container of its own (tests/browser/chat_sidebar.sh)
+#: [IMAGE]
+	tests/browser/chat_sidebar.sh "$(IMAGE)"
 
 ##@ Lint: the code-scan workflow's scanners that run here (CodeQL and zizmor run on GitHub alone)
 

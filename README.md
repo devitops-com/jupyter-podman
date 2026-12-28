@@ -57,6 +57,18 @@ The agent makes the notebook, runs it, reads the output and corrects its mistake
 cell yourself at any time: the agent reads the notebook again before it goes on. Keep JupyterLab open in one browser
 tab only, because the agent's "run all cells" runs in every open one.
 
+### The chat beside the notebook
+
+A terminal opens in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook while you write
+to the agent. A notebook that the agent opens comes to the front beside the chat, and the keyboard stays in the chat:
+what you are typing does not end up in the notebook. The same goes for the chat panel.
+
+- **A wider chat:** drag the sidebar's edge. It starts at 560 pixels and gets no narrower.
+- **More room for the notebook:** Ctrl+B hides the file browser. A click on the terminal's icon at the right edge hides
+  the chat, and shows it again.
+- **Terminals as tabs again:** *Settings → Settings Editor → JSON Settings Editor → JupyterLab Shell*, and there
+  `{"layout": {"multiple": {"Terminal": {"area": "main"}}}}`.
+
 ### The model
 
 | | |

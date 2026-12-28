@@ -14,7 +14,7 @@ protected and how a release is verified. `make` lists every workflow as a comman
 | `image/health.sh` | the unit's health checks |
 | `image/image-check.py` | the image checks itself at the end of the build |
 | `image/pi-acp/`, `image/notices.sh` | the adapter between JupyterLab's chat and Pi; the collector of npm packages' licences |
-| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`) |
+| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`), [the chat beside the notebook](#the-chat-beside-the-notebook) (`labconfig/`, `custom/`, `labextensions/`) |
 | `pyproject.toml`, `uv.lock` | the Python packages, each at one version, by its hash |
 | `janitor/`, `change_feed/`, `harness/` | this repository's own packages: [the janitor](#the-janitor), and [an experiment](#the-change-feed-and-the-repl) |
 | `patches/` | a fix for a bug of jupyter-server-documents that is not released yet |
@@ -93,7 +93,8 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 | `tests/unit.sh` | `install.sh` with its options, and the service that Quadlet makes of its unit, under this user's systemd by another name |
 | `tests/release.sh` | the files of a release: `get.sh` installs from them, and refuses what is not theirs |
 | `tests/agents.sh` | `install-agent` with the vendors' real installers, an older version first, and each agent's own update. Large downloads; run it before a release |
-| `tests/browser/` | JupyterLab in a headless Chromium, below |
+| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and a container of its own; about a minute. Needs Node.js on the host |
+| `tests/browser/run.sh` | a JupyterLab that is up, in a headless Chromium, below |
 | `tests/test_feed_latency.py`, `tests/test_harness_connect.py` | for [the experiment](#the-change-feed-and-the-repl) |
 
 On GitHub, `test.yml` builds the image and runs the first three for every pull request and every push to `main`.
@@ -128,6 +129,18 @@ notebook to the front first (`ensureScratchActive`).
   Launcher from a server's configuration.
 - **Claude Code's status line:** `install.sh` mounts `~/git/claude-statusline` and `~/git/bash-git-prompt` read-only
   where they exist, and `agents.sh` sets up the status line and the worktrees plugin from them.
+
+### The chat beside the notebook
+
+| In `config/` | What it does |
+|---|---|
+| `labconfig/default_setting_overrides.json` | puts terminals into the right sidebar; the user's own setting wins over it |
+| `custom/custom.css` | the sidebar's least width while it shows a terminal |
+| `labextensions/jupyter-podman-chat-focus/` | keeps the keyboard in the chat when the agent opens a notebook, which JupyterLab would give it to. Written by hand as one file, so it needs no Node.js and no build |
+
+The keyboard goes back to the chat only if the user did nothing in the last half second that moves it: no click outside
+the chat, no Tab, no shortcut. It does not cover the other direction: who types in a cell while the agent opens another
+notebook goes on typing in that one.
 
 ### The janitor
 
