@@ -104,8 +104,8 @@ c.YRoomManager.auto_free_interval = 10**9
 # notebook. As a split of the main area it would not stay visible: a notebook
 # that the agent opens goes on top of whatever has the focus there.
 # custom/custom.css makes that sidebar wide enough for an agent, and the extension
-# jupyter-podman-chat-focus keeps the keyboard in the chat when the agent opens or
-# runs a notebook.
+# jupyter-podman-chat-focus keeps the keyboard in the chat, or in the cell, when the
+# agent opens or runs a notebook.
 c.LabApp.custom_css = True
 c.LabApp.extra_labextensions_path = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "labextensions")]
 

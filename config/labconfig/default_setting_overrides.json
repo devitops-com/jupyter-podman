@@ -1,4 +1,5 @@
 {
+  "@jupyterlab/apputils-extension:notification": { "fetchNews": "false", "checkForUpdates": false },
   "@jupyterlab/application-extension:shell": {
     "layout": {
       "single": {

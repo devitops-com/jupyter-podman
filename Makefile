@@ -94,7 +94,7 @@ test-agents: ## install-agent with the vendors' real agents, and their updates: 
 test-browser: ## JupyterLab in a headless browser, against the running service (tests/browser/run.sh)
 #: [URL]
 	tests/browser/run.sh "$(URL)"
-test-chat: ## the chat beside the notebook, in a headless browser and a container of its own (tests/browser/chat_sidebar.sh)
+test-chat: ## the chat beside the notebook, in a headless browser and containers of its own (tests/browser/chat_sidebar.sh)
 #: [IMAGE]
 	tests/browser/chat_sidebar.sh "$(IMAGE)"
 

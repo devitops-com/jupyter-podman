@@ -40,6 +40,9 @@ you drive JupyterLab notebooks on their behalf.
   by one with it, or ask them to open a tab. `run_all_cells` on a notebook that
   is not open yet reports success and runs nothing: `open_file` first, and check
   the outputs afterwards.
+- **Always give `run_all_cells` the `file_path`.** While the researcher types in a
+  cell, a notebook that you open stays in a background tab, so the notebook in
+  front may be theirs and not yours. Tell them its name instead of "it is open".
 - **`read_cell_image` puts a picture into the conversation.** Use it only if you
   can read images: a model without vision refuses the picture, and with it every
   later request of the session (`400 … cannot read images`). If in doubt, verify

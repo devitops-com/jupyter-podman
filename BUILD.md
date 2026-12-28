@@ -93,7 +93,7 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 | `tests/unit.sh` | `install.sh` with its options, and the service that Quadlet makes of its unit, under this user's systemd by another name |
 | `tests/release.sh` | the files of a release: `get.sh` installs from them, and refuses what is not theirs |
 | `tests/agents.sh` | `install-agent` with the vendors' real installers, an older version first, and each agent's own update. Large downloads; run it before a release |
-| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and a container of its own; about a minute. Needs Node.js on the host |
+| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and two containers of its own; about a minute. Needs Node.js on the host |
 | `tests/browser/run.sh` | a JupyterLab that is up, in a headless Chromium, below |
 | `tests/test_feed_latency.py`, `tests/test_harness_connect.py` | for [the experiment](#the-change-feed-and-the-repl) |
 
@@ -134,13 +134,18 @@ notebook to the front first (`ensureScratchActive`).
 
 | In `config/` | What it does |
 |---|---|
-| `labconfig/default_setting_overrides.json` | puts terminals into the right sidebar; the user's own setting wins over it |
+| `labconfig/default_setting_overrides.json` | puts terminals into the right sidebar, and switches off JupyterLab's question about news, which covered the agent's input line. An answer of "no" would have it look for a newer JupyterLab, so that is off too. The user's own settings win over it |
 | `custom/custom.css` | the sidebar's least width while it shows a terminal |
-| `labextensions/jupyter-podman-chat-focus/` | keeps the keyboard in the chat when the agent opens a notebook, which JupyterLab would give it to. Written by hand as one file, so it needs no Node.js and no build |
+| `labextensions/jupyter-podman-chat-focus/` | keeps the keyboard where the user types when the agent opens a notebook, which JupyterLab would give it to. Written by hand as one file, so it needs no Node.js and no build |
 
 The keyboard goes back to the chat only if the user did nothing in the last half second that moves it: no click outside
-the chat, no Tab, no shortcut. It does not cover the other direction: who types in a cell while the agent opens another
-notebook goes on typing in that one.
+the chat, no Tab, no shortcut.
+
+While the user types in a cell or a text file, a notebook that the agent opens goes to a tab in the background. The
+agent's `run_all_cells` is two commands, "open this notebook" and "run the one in front", and the one in front is now the
+user's. So the extension points the agent's commands at the notebook that the agent opened last, until another one comes
+to the front. A command that only acts on the tab in front, like closing it, brings the agent's to the front first. The
+agent's commands are the events of `jupyterlab-commands-toolkit`; the user's own are left alone.
 
 ### The janitor
 

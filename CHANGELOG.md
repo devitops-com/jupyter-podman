@@ -16,6 +16,7 @@ The first release: JupyterLab, driven by a coding agent, in a rootless container
   workspace instructions and a model server of your own. A Basalt that basalt-podman installed on the machine is found
   by itself.
 - A terminal opens beside the notebook, in the right sidebar, and keeps the keyboard when the agent opens a notebook.
+  While you type in a cell, such a notebook opens in a tab in the background.
 - `install-agent` installs Claude Code, Codex or GitHub Copilot CLI from their vendors. They stay across restarts and
   updates of the image, and are updated by their own commands.
 - A distroless runtime without root, with one Python: the CPython 3.14 that uv manages, and every package pinned.

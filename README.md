@@ -61,7 +61,8 @@ tab only, because the agent's "run all cells" runs in every open one.
 
 A terminal opens in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook while you write
 to the agent. A notebook that the agent opens comes to the front beside the chat, and the keyboard stays in the chat:
-what you are typing does not end up in the notebook. The same goes for the chat panel.
+what you are typing does not end up in the notebook. The same goes for the chat panel. While you type in a cell or in a
+text file, a notebook that the agent opens stays in a tab in the background, and the agent works on it there.
 
 - **A wider chat:** drag the sidebar's edge. It starts at 560 pixels and gets no narrower.
 - **More room for the notebook:** Ctrl+B hides the file browser. A click on the terminal's icon at the right edge hides

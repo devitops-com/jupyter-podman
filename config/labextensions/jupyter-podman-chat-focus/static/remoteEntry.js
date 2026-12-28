@@ -1,9 +1,11 @@
-// jupyter-podman-chat-focus: the keyboard stays in the chat when the agent opens or runs a notebook.
+// jupyter-podman-chat-focus: the keyboard stays where the researcher types when the agent opens or runs a notebook.
 //
 // The agent's tools run JupyterLab commands in the browser, and those move the focus into the notebook, in command
-// mode: what the researcher goes on typing to the agent becomes notebook shortcuts there ("a" adds a cell, "dd"
-// deletes one). So a focus that goes from the chat to the notebooks without a click or a shortcut of the researcher
-// goes back at once, before the next key. The notebook still comes to the front.
+// mode: what the researcher goes on typing becomes notebook shortcuts there ("a" adds a cell, "dd" deletes one).
+//
+// - In the chat (keepChat): a focus that goes from the chat to the notebooks without a click or a shortcut of the
+//   researcher goes back at once, before the next key. The notebook still comes to the front.
+// - In a cell or a text file (keepEditor): it would cover what the researcher works on, so it opens in the background.
 //
 // Written by hand in the form JupyterLab loads a prebuilt extension in (a module federation container), because it
 // needs no package of JupyterLab's: no Node.js, no build. jupyter_server_config.py says where it is.
@@ -17,7 +19,7 @@
   const inChat = element => inside(element, CHAT);
   const inDocuments = element => !inChat(element) && inside(element, DOCUMENTS);
 
-  function activate() {
+  function keepChat() {
     let chat = null; // what has the keyboard in the chat, until the researcher leaves it
     let movedAt = -Infinity; // the researcher's last click or shortcut that can move the focus
 
@@ -54,10 +56,73 @@
     });
   }
 
-  const plugin = { id: `${NAME}:plugin`, description: 'Keeps the keyboard in the chat.', autoStart: true, activate };
+  // The agent's command, on its way to jupyterlab-commands-toolkit, which runs it. That one waits for the translator
+  // before it listens, so this one hears of a command first. If that ever changes, the commands run as they came.
+  const AGENT_COMMAND = 'https://events.jupyter.org/jupyterlab_command_toolkit/lab_command/v1';
+  const EDITOR = `${DOCUMENTS} .cm-editor`;
+  // Commands that act on the tab in front and cannot be told another one; and those of the same names that do not.
+  const ON_FRONT = /^(application:close|docmanager:|fileeditor:|(file|edit|view|run|kernel)menu:|notebook:create-|toc:run-cells)/;
+  const ON_NO_TAB = /:(new-untitled|save-all|create-new)/;
+
+  function keepEditor({ commands, serviceManager, shell }) {
+    // What the agent opened last, and its last notebook, until something else comes to the front. For the agent these
+    // are in front, also when they are in the background: run_all_cells is two commands, "open this notebook" and "run
+    // the one in front", and the one in front is the researcher's.
+    let opened = null;
+    let notebook = null;
+    const agentOpens = new WeakSet(); // by their arguments
+
+    const isNotebook = widget => widget?.node.matches('.jp-NotebookPanel') ?? false;
+    const hasPath = args => Object.keys(args).some(key => /path/i.test(key));
+
+    shell.currentChanged.connect((_, { newValue }) => {
+      opened = null;
+      if (isNotebook(newValue)) notebook = null;
+    });
+
+    commands.commandExecuted.connect((_, { args, result }) => {
+      if (!agentOpens.has(args)) return;
+      const remember = widget => {
+        if (!widget) return;
+        const other = widget === shell.currentWidget ? null : widget;
+        opened = other;
+        if (isNotebook(widget)) notebook = other;
+      };
+      result.then(remember, () => undefined); // what did not open changes nothing; the agent gets the error
+    });
+
+    serviceManager.events.stream.connect((_, event) => {
+      if (event.schema_id !== AGENT_COMMAND) return;
+      const { name } = event;
+      const args = event.args ?? {};
+      if (name === 'docmanager:open') {
+        const typing = document.hasFocus() && inside(document.activeElement, EDITOR);
+        event.args = typing ? { ...args, options: { ...args.options, activate: false } } : { ...args };
+        agentOpens.add(event.args);
+      } else if (ON_FRONT.test(name) && !ON_NO_TAB.test(name)) {
+        const target = /^(notebook|toc):/.test(name) ? notebook : opened;
+        if (!target || target.isDisposed || hasPath(args)) return;
+        // Better to disturb the researcher than to close, say, their notebook. In front is what has the focus, which
+        // JupyterLab gives it later, so this does it now.
+        shell.activateById(target.id);
+        target.processMessage({ type: 'activate-request' });
+      } else if (!notebook || notebook.isDisposed) {
+        return;
+      } else if (name.startsWith('notebook:')) {
+        event.args = { semanticWidget: notebook.id, activate: false, ...args };
+      } else if (name.startsWith('jupyterlab-ai-commands:') && !hasPath(args)) {
+        event.args = { notebookPath: notebook.context.path, ...args };
+      }
+    });
+  }
+
+  const plugins = [
+    { id: `${NAME}:chat`, description: 'Keeps the keyboard in the chat.', autoStart: true, activate: keepChat },
+    { id: `${NAME}:editor`, description: 'Keeps the keyboard in the cell.', autoStart: true, activate: keepEditor }
+  ];
   window._JUPYTERLAB = window._JUPYTERLAB || {};
   window._JUPYTERLAB[NAME] = {
     init: () => undefined,
-    get: async () => () => ({ __esModule: true, default: plugin })
+    get: async () => () => ({ __esModule: true, default: plugins })
   };
 })();
