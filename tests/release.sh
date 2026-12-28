@@ -1,6 +1,7 @@
 #!/bin/bash
-# tests/release.sh [IMAGE]: do the files of a release install it? Makes them (.github/scripts/release-assets.sh) as the
-# release workflow does, for a version that does not exist, and runs their get.sh. Takes seconds, needs no network and
+# tests/release.sh [IMAGE]: do the files of a release install it, and does release.sh do what it says? Makes the files
+# (.github/scripts/release-assets.sh) as the release workflow does, for a version that does not exist, and runs their
+# get.sh; then publishes from a repository of its own. Takes seconds, needs no network and
 # leaves an installation alone: a HOME of its own, and stand-ins for GitHub (curl), the registry (podman), gh and systemd.
 # IMAGE (default localhost/jupyter-ai-runner:latest) stands in for the release's.
 set -euo pipefail
@@ -77,6 +78,55 @@ check "again: the same unit, the option kept, the notebooks too" bash -c "$(decl
     get '$work/assets/get.sh' && cmp '$unit' '$work/unit' && grep -qx mine '$work/home/jupyter-ai-runner/work/notebook.ipynb'"
 check "an option without its value is refused" refused get "$work/assets/get.sh" --work-dir
 check "the kept install.sh changes one option later" bash -c "$(declare -f get); work='$work'; get '$scripts/install.sh' --agent opencode && grep -q 'AGENT=opencode ' '$unit'"
+
+# --- release.sh, against a stand-in for GitHub: a bare repository, and a gh that knows runs and releases. What the run of the
+# workflow does is in $work/run: release (it makes the release), late (that, and fails after it), or fail.
+mkdir "$work/gh"
+git init -q --bare "$work/origin.git"
+git init -q -b main "$work/clone"
+(cd "$repo" && tar -c release.sh .github) | tar -x -C "$work/clone"
+cd "$work/clone"
+git config user.name test; git config user.email test@example.com
+git remote add origin "$work/origin.git"
+commit() { git add -A && git commit -q --allow-empty -m "$1"; }
+printf '# changelog\n\n## v0.1.0 (unreleased)\n\nFirst.\n' > CHANGELOG.md; commit first; git push -q origin main
+cat > "$work/bin/gh" <<GH
+#!/bin/bash
+echo "gh \$*" >> "$work/log"
+last=\$(cat "$work/gh/last" 2> /dev/null)
+case "\$1 \$2" in
+    "repo view") echo devitops-com/jupyter-podman ;;
+    "workflow view") ;;
+    "run list") echo 1 ;;
+    "workflow run") echo "\$7" > "$work/gh/last"; echo https://github.com/x/y/actions/runs/7 ;;
+    "run watch") case \$(cat "$work/run") in release) echo false > "$work/gh/\$last" ;; late) echo false > "$work/gh/\$last"; exit 1 ;; *) exit 1 ;; esac ;;
+    "run view") [[ "\$*" == *status* ]] && echo completed ;;
+    "release view") cat "$work/gh/\$3" 2> /dev/null ;;
+    *) exit 1 ;;
+esac
+GH
+publish() { env PATH="$work/bin:$PATH" ./release.sh publish "$1" --yes; }
+on_origin() { [ "$(git ls-remote origin "$1" | cut -f1)" = "$(git rev-parse "$2")" ]; }
+check "release.sh: no version without a date in the changelog" refused publish v0.1.0
+check "and no tag of it"                 bash -c "[ -z '$(git tag)' ]"
+sed -i 's/(unreleased)/(2026-01-02)/' CHANGELOG.md; commit "v0.1.0"
+echo fail > "$work/run"
+check "a run that fails: the tag is pushed, main is not" bash -c "$(declare -f publish on_origin); work='$work'
+    ! publish v0.1.0 && on_origin refs/tags/v0.1.0 v0.1.0 && ! on_origin refs/heads/main main"
+git push -q origin :refs/tags/v0.1.0                # as when the push of the tag was stopped
+echo true > "$work/gh/v0.1.0"                       # a draft, which a run left that was killed
+echo release > "$work/run"
+check "the same again: the tag is pushed, the release made, main pushed" bash -c "$(declare -f publish on_origin); work='$work'
+    publish v0.1.0 && on_origin refs/tags/v0.1.0 v0.1.0 && on_origin refs/heads/main main"
+check "not twice"                         refused publish v0.1.0
+printf '# changelog\n\n## v0.2.0 (2026-01-03)\n\nSecond.\n' > CHANGELOG.md; commit "v0.2.0"
+echo late > "$work/run"
+check "a run that fails after the release: main is pushed, and what is left is said" bash -c "$(declare -f publish on_origin); work='$work'
+    out=\$(publish v0.2.0 2>&1) && exit 1; echo \"\$out\"; grep -q 'is released, but the run failed after that' <<< \"\$out\" && on_origin refs/heads/main main"
+check "no version older than the newest"  refused publish v0.1.5
+echo change >> CHANGELOG.md
+check "none with uncommitted changes"     refused publish v0.3.0
+cd "$repo"
 
 if [ "$failed" != 0 ]; then echo "tests/release.sh: FAILS" >&2; exit 1; fi
 echo "tests/release.sh: passes"

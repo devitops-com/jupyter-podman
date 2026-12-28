@@ -71,6 +71,12 @@ check "one on this machine"               serves http://host.docker.internal:808
 check "its key is mounted"                grep -qxE "Volume=$work/key:/run/secrets/model-key:ro(,z)?" "$unit"
 check "a second run keeps both"           bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
     serves http://host.docker.internal:8080 && grep -qxE 'Volume=$work/key:/run/secrets/model-key:ro(,z)?' '$unit'"
+check "one on this machine, by its full name" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    printf '#!/bin/sh\n[ \"\$2\" = other.example ] && echo 127.0.1.1 other.example || echo 192.0.2.7 \"\$2\"\n' > '$work/bin/getent'; chmod +x '$work/bin/getent'
+    serves http://host.docker.internal:8080 --model-server http://other.example:8080 && serves http://elsewhere.example:8080 --model-server http://elsewhere.example:8080
+    r=\$?; rm '$work/bin/getent'; exit \$r"
+check "a machine without a network can be installed on" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
+    printf '#!/bin/sh\nexit 2\n' > '$work/bin/ip'; chmod +x '$work/bin/ip'; install; r=\$?; rm '$work/bin/ip'; exit \$r"
 check "none"                              bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
     serves '' --no-model-server && ! grep -q model-key '$unit'"
 mkdir -p "$work/home/.config/basalt-podman"
@@ -92,6 +98,12 @@ check "a key file is saved with its whole path" bash -c "$(declare -f install se
     && grep -qxE 'Volume=$work/key:/run/secrets/model-key:ro(,z)?' '$unit' && install --no-model-server"
 check "a folder whose name ends in = is the same one the second time" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
     install --work-dir '$work/x=' && install && grep -qE '^Volume=$work/x=:/work:rw' '$unit' && [ ! -e '$work/x' ] && install --work-dir '$work/w'"
+check "--mount adds to the folders of the last install, --no-mounts forgets them" bash -c "set -e; $(declare -f install); work='$work' repo='$repo' image='$image'
+    volumes() { grep -cE \":/work/(project:rw|readonly:ro|third:\$1)\" '$unit'; }
+    mkdir -p '$work/third'; install --mount '$work/third'; [ \$(volumes rw) = 3 ]
+    install --mount '$work/third:/work/third:ro'; [ \$(volumes ro) = 3 ]
+    install --no-mounts --mount '$disk:/work/readonly:ro'; [ \$(volumes ro) = 1 ]
+    install --no-mounts --mount '~/project' --mount '$disk:/work/readonly:ro'"
 check "a disk that is not mounted now stops it" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
     sed 's#^disk=.*#disk=$work/disk#; s#^work_dir=.*#work_dir=$work/disk/notebooks#' '$conf' > '$work/conf'; cp '$conf' '$work/conf.good'; cp '$work/conf' '$conf'
     ! install && [ ! -e '$work/disk' ]; r=\$?; cp '$work/conf.good' '$conf'; exit \$r"

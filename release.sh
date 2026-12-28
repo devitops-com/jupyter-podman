@@ -46,21 +46,23 @@ confirm() {
 
 # ---- install: a release, from its own files --------------------------------------------------------------------------
 install_release() {
-    local tag=$1 ref
+    local tag=$1 ref made_by
     command -v podman > /dev/null || die "install needs podman"
     if [ "$tag" = latest ]; then
         tag=$(gh release view -R "$gh_repo" --json tagName --jq .tagName) || die "no release yet"
     fi
     tmp=$(mktemp -d)                                # global: the EXIT trap removes it
     gh release download "$tag" -R "$gh_repo" --pattern get.sh -D "$tmp" || die "cannot fetch the get.sh of the release $tag"
-    gh attestation verify "$tmp/get.sh" --repo "$gh_repo" --signer-workflow "$gh_repo/.github/workflows/$workflow" \
+    # Made by the release workflow, and on this release's tag: a run of it on a branch is signed as well.
+    made_by=(--repo "$gh_repo" --signer-workflow "$gh_repo/.github/workflows/$workflow" --source-ref "refs/tags/$tag")
+    gh attestation verify "$tmp/get.sh" "${made_by[@]}" \
         || die "the build provenance of the release's get.sh does not verify: nothing is installed"
     ref=$(sed -n 's/^image=//p' "$tmp/get.sh")      # the image it will install: the one to verify
     [[ $ref =~ ^ghcr\.io/[a-z0-9._-]+/jupyter-ai-runner@sha256:[0-9a-f]{64}$ ]] || die "the get.sh of $tag names an unexpected image: $ref"
     echo "release $tag: $ref"
-    gh attestation verify "oci://$ref" --repo "$gh_repo" --signer-workflow "$gh_repo/.github/workflows/$workflow" \
+    gh attestation verify "oci://$ref" "${made_by[@]}" \
         || die "the build provenance of $ref does not verify (a package that is still private is not found: its settings on GitHub make it public)"
-    gh attestation verify "oci://$ref" --repo "$gh_repo" --predicate-type https://spdx.dev/Document/v2.3 \
+    gh attestation verify "oci://$ref" "${made_by[@]}" --predicate-type https://spdx.dev/Document/v2.3 \
         || die "the SBOM attestation of $ref does not verify"
     bash "$tmp/get.sh"
 }
@@ -98,6 +100,13 @@ git fetch --quiet origin "$branch" --tags || die "cannot fetch $branch from orig
 gh workflow view "$workflow" -R "$gh_repo" > /dev/null 2>&1 \
     || die "GitHub does not know the workflow $workflow: it has to be on main there (git push origin main)"
 
+# Whether a version is released. A draft is what a run leaves that was killed while it uploaded the files: no release.
+released() { [ "$(gh release view "$1" -R "$gh_repo" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; }
+# main goes to GitHub once the release is out.
+push_main() {
+    ! main_unpushed || { git push --quiet origin main || die "$version is released, but main is not pushed: git push origin main"; echo "pushed: main"; }
+}
+
 # ---- the version -----------------------------------------------------------------------------------------------------
 # Sets version_commit and version_new. A new version: main, clean, not behind origin, newer than every vX.Y.Z; it will
 # be tagged on HEAD. An existing one: its tag's commit.
@@ -107,7 +116,10 @@ check_version() {
     if grep -qxF "$version" <<< "$versions"; then
         version_new=''
         version_commit=$(git rev-parse "$version^{commit}")
-        ! gh release view "$version" -R "$gh_repo" > /dev/null 2>&1 || die "$version is released already"
+        if released "$version"; then push_main; die "$version is released already"; fi
+        # A tag that is only here: a publish that was stopped while it pushed it.
+        git ls-remote --exit-code origin "refs/tags/$version" > /dev/null || git push --quiet origin "refs/tags/$version" \
+            || die "the tag $version is not on GitHub, and cannot be pushed"
         return
     fi
     version_new=1
@@ -119,8 +131,8 @@ check_version() {
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit or stash them first"
     [ "$(git rev-list --count HEAD..origin/main)" -eq 0 ] || die "main is behind origin/main: pull first"
     # A version says what it changed: its entry is in the commit it is tagged on.
-    grep -qE "^## ${version//./\\.}( |\$)" CHANGELOG.md 2> /dev/null \
-        || die "CHANGELOG.md has no entry for $version (a line \"## $version (date)\"): write it and commit it first"
+    grep -qE "^## ${version//./\\.} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)\$" CHANGELOG.md 2> /dev/null \
+        || die "CHANGELOG.md has no entry for $version (a line \"## $version ($(date +%F))\"): write it and commit it first"
     version_commit=$(git rev-parse HEAD)
 }
 
@@ -162,6 +174,10 @@ run_and_follow() {   # REF COMMIT [-f name=value ...]: start the workflow on ori
         exit 130
     fi
     gh run view "$run_id" -R "$gh_repo" --log-failed | tail -40 || true
+    if [ "$cmd" = publish ] && released "$version"; then
+        push_main
+        die "$version is released, but the run failed after that: :latest may still be the version before (the header of .github/workflows/$workflow says how to move it): $run_url"
+    fi
     [ "$cmd" != publish ] || ! main_unpushed || echo "main is not pushed: the same command again tries this version again, and pushes it then" >&2
     die "the run failed: $run_url"
 }
@@ -199,8 +215,5 @@ fi
 run_and_follow "$version" "$version_commit"
 url=$(gh release view "$version" -R "$gh_repo" --json url --jq .url) || die "the run passed but there is no release $version"
 echo "released $version: $url"
-if main_unpushed; then
-    git push --quiet origin main || die "$version is released, but main is not pushed: git push origin main"
-    echo "pushed: main"
-fi
+push_main
 if [ -n "$then_install" ]; then install_release "$version"; else echo "install it here with: ./release.sh install $version"; fi

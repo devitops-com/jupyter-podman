@@ -18,7 +18,7 @@
 # by hand with
 #   skopeo copy --preserve-digests docker://ghcr.io/<owner>/jupyter-ai-runner@<digest> docker://ghcr.io/<owner>/jupyter-ai-runner:latest
 # (the digest is the release's image.txt; needs a podman login to ghcr.io with write:packages). Verify an image with
-#   gh attestation verify oci://ghcr.io/<owner>/jupyter-ai-runner@<digest> --repo <owner>/<repository>
+#   gh attestation verify oci://ghcr.io/<owner>/jupyter-ai-runner@<digest> --repo <owner>/<repository> --source-ref refs/tags/vX.Y.Z
 name: Release
 
 on:
@@ -59,11 +59,10 @@ jobs:
       contents: read
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
-      latest: ${{ steps.plan.outputs.latest }}
       version: ${{ steps.plan.outputs.version }}
       main_commit: ${{ steps.plan.outputs.main_commit }}
     steps:
-      - name: The version, and whether it is the newest
+      - name: The version, and whether it is released already
         id: plan
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
@@ -72,24 +71,19 @@ jobs:
           fail() { echo "::error::$*"; exit 1; }
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref') \
-              || fail "cannot list this repository's tags"
-          newest=$(cut -d/ -f3 <<< "$refs" | grep -E "$semver" | sort -V | tail -1 || true)
-          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name') || fail "cannot list the releases"
-          version='' latest=false
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name') || fail "cannot list the releases"
+          version=
           if [[ $GITHUB_REF == refs/tags/* ]]; then
             version=${GITHUB_REF#refs/tags/}
             [[ $version =~ $semver ]] || fail "the tag $version is not a version vX.Y.Z"
             if [ "$DRY_RUN" != true ] && grep -qxF "$version" <<< "$released"; then fail "$version is released already"; fi
-            # :latest and GitHub's "Latest" go to the newest version only.
-            if [ "$version" = "$newest" ]; then latest=true; fi
           else
             [ "$DRY_RUN" = true ] || fail "a release is made from the tag of its version (./release.sh publish), and $GITHUB_REF is none"
           fi
           main_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) || fail "cannot resolve main"
           if [ "$DRY_RUN" = true ]; then out publish false; else out publish true; fi
-          out version "$version"; out latest "$latest"; out main_commit "$main_commit"
-          echo "${version:-dry run of $GITHUB_SHA}: latest=$latest dry_run=$DRY_RUN"
+          out version "$version"; out main_commit "$main_commit"
+          echo "${version:-dry run of $GITHUB_SHA}: dry_run=$DRY_RUN"
 
   release:
     name: Build, test, scan, publish and attest
@@ -184,10 +178,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # "Re-run jobs" of a run that made its release would put another image under the release's tag.
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::$TAG is released already"; exit 1
-          fi
+          # "Re-run jobs" of a run that made its release would put another image under the release's tag. A draft is what a
+          # run leaves that was killed while it uploaded the files: it goes.
+          case $(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null || true) in
+            false) echo "::error::$TAG is released already"; exit 1 ;;
+            true) gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes ;;
+          esac
           echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # actions/attest pushes the attestations with the credentials in ~/.docker/config.json only: podman writes
           # that file too (the same format).
@@ -247,13 +243,28 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
+      # Asked here and not in the job before: "Re-run failed jobs" takes that one's answers from the time it ran, when this
+      # version may have been the newest.
+      - name: Is it the newest version?
+        id: newest
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref | ltrimstr("refs/tags/")')
+          newest=$(grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<< "$tags" | sort -V | tail -1)
+          # :latest and GitHub's "Latest" go to the newest version only.
+          if [ "$TAG" = "$newest" ]; then latest=true; else latest=false; fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "the newest version is $newest: latest=$latest"
+
       - name: GitHub release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DIGEST: ${{ steps.push.outputs.digest }}
-          LATEST: ${{ needs.plan.outputs.latest }}
+          LATEST: ${{ steps.newest.outputs.latest }}
           DEBIAN_BASE: ${{ steps.facts.outputs.debian_base }}
           DISTROLESS_BASE: ${{ steps.facts.outputs.distroless_base }}
           OPENCODE: ${{ steps.facts.outputs.opencode }}
@@ -296,8 +307,10 @@ jobs:
           vulnerability data, with all findings, fixable or not, in the repository's Security tab (code scanning, tool
           Trivy, category trivy-image); the SBOM lists every package.
 
-          Verify the image by hand: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`, and a
-          downloaded \`get.sh\`: \`gh attestation verify get.sh --repo $GITHUB_REPOSITORY\`.
+          Verify the image by hand:
+          \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG\`,
+          and a downloaded \`get.sh\`:
+          \`gh attestation verify get.sh --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG\`.
           EOF
           gh release create "$TAG" --verify-tag --latest="$LATEST" --title "$TAG" --notes-file notes.md \
             sbom.spdx.json assets/get.sh assets/install.tar.gz assets/image.txt "$SCRATCH/debian-sources.tar"
@@ -305,7 +318,7 @@ jobs:
       - name: Move latest
         # A registry-side copy of the attested manifest (skopeo, preinstalled on the runner): the same bytes, so the
         # same digest; --preserve-digests refuses anything else.
-        if: env.PUBLISH == 'true' && needs.plan.outputs.latest == 'true'
+        if: env.PUBLISH == 'true' && steps.newest.outputs.latest == 'true'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |

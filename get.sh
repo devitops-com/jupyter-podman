@@ -49,7 +49,8 @@ one that is not given:
 
   --work-dir DIR, --data-dir DIR, --home-dir DIR   the notebooks, JupyterLab's data, the agents' home
                                                    (default work, data and home in ~/jupyter-ai-runner)
-  --mount SRC[:DST][:ro], --no-mounts              more of your folders in the container
+  --mount SRC[:DST][:ro]                           one more of your folders in the container; --no-mounts: forget those
+                                                   of the last install
   --agent NAME                                     the agent that a terminal starts (default opencode)
   --model-server URL, --model-key-file FILE        a model server of your own; --no-model-server: none
   --listen ADDR:PORT                               default 127.0.0.1:8888; the network as well: 0.0.0.0:8888, with --tls
@@ -126,13 +127,13 @@ main() {
     podman untag "$image" "$image" 2> /dev/null || true         # (an image from an earlier run has that name no more)
     if command -v gh > /dev/null && gh attestation --help > /dev/null 2>&1 && gh auth status > /dev/null 2>&1; then
         verdict=$(gh attestation verify "oci://$image" --repo "$repo" \
-                      --signer-workflow "$repo/.github/workflows/release.yml" 2>&1 < /dev/null) \
+                      --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$release" 2>&1 < /dev/null) \
             || { printf '%s\n' "$verdict" >&2; die "the build provenance of $image does not verify: nothing is installed"; }
         say "verified: $repo's release workflow built this image (its build provenance attestation)"
     else
         echo "get.sh: WARNING: the image's build provenance is NOT verified here: that takes the GitHub CLI (gh), logged in." >&2
         echo "get.sh:          It is the image this get.sh names, by digest. To verify it:" >&2
-        echo "get.sh:          gh attestation verify oci://$image --repo $repo" >&2
+        echo "get.sh:          gh attestation verify oci://$image --repo $repo --source-ref refs/tags/$release" >&2
     fi
 
     # ---- 3. the unit, and the start -------------------------------------------------------------------------------------

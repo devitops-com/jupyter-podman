@@ -49,7 +49,9 @@ What it does not give:
   the agent's questions.
 - **A cloned repository is not harmless:** what an agent reads in it can steer the agent. What could act by itself is off:
   OpenCode does not take a project's `opencode.json`, `.opencode` folder or `AGENTS.md` here, only the `AGENTS.md` in the
-  work folder itself. For a project you trust: `env -u OPENCODE_DISABLE_PROJECT_CONFIG opencode`.
+  work folder itself. For a project you trust: run
+  `env -u OPENCODE_DISABLE_PROJECT_CONFIG opencode --standalone` in its folder. Without the last word it would hold for
+  other projects as well.
 - **Your model server is one of many machines the container reaches.** Its network has a way to the internet and to your
   local network.
 
@@ -109,9 +111,11 @@ two statements about it (Sigstore; in the public transparency log): the build pr
 made this image from this commit, and the SBOM. The files that an installation runs are attested as well.
 
 ```bash
-gh attestation verify oci://ghcr.io/devitops-com/jupyter-ai-runner:v0.1.0 --repo devitops-com/jupyter-podman
-gh attestation verify get.sh --repo devitops-com/jupyter-podman
+gh attestation verify oci://ghcr.io/devitops-com/jupyter-ai-runner:v0.1.0 --repo devitops-com/jupyter-podman --source-ref refs/tags/v0.1.0
+gh attestation verify get.sh --repo devitops-com/jupyter-podman --source-ref refs/tags/v0.1.0
 ```
+
+`--source-ref` is the release's tag: without it, a run of the workflow on some branch would pass as well.
 
 `./release.sh install` in a checkout verifies all of it before it installs.
 

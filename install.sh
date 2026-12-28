@@ -10,13 +10,13 @@
 #   --home-dir DIR       the container's HOME: the agents' logins, sessions and settings, and the agents that
 #                        install-agent installs (default home/)
 #   --mount SRC[:DST][:ro]
-#                        another folder or file of yours in the container (repeatable; replaces the saved list). Without
-#                        DST it goes to /work/<its name>, where JupyterLab shows it. ro: read-only
-#   --no-mounts          drop the saved list of --mount
+#                        another folder or file of yours in the container (repeatable; added to those of the last
+#                        install). Without DST it goes to /work/<its name>, where JupyterLab shows it. ro: read-only
+#   --no-mounts          forget those of the last install
 #   --agent NAME         the agent that a JupyterLab terminal starts: opencode (default), pi, one that install-agent
 #                        installs (claude, codex, copilot), or none
-#   --model-server URL   a server of your own for OpenCode, Pi and Codex, with an OpenAI-compatible API, without /v1:
-#                        http://192.0.2.1:8080. The agents ask it which model it serves. Default: the Basalt that
+#   --model-server URL   a server of your own for OpenCode, Pi and Codex, with an OpenAI-compatible API (Codex needs
+#                        /v1/responses in it), without /v1: http://192.0.2.1:8080. The agents ask it which model it serves. Default: the Basalt that
 #                        basalt-podman has installed on this machine, if there is one
 #   --model-key-file F   the server's API key is F's first line
 #   --no-model-server    none: log in to a provider in the agent itself
@@ -111,7 +111,6 @@ while [ $# -gt 0 ]; do
         *) die "unknown option $1 (--help lists them)" ;;
     esac
 done
-[ ${#cli_mounts[@]} -eq 0 ] || mounts=("${cli_mounts[@]}")
 # These two are saved as absolute paths, so they are looked at here.
 if [ -n "$cli_model_key" ]; then model_key_file=$(realpath -e "$cli_model_key") || die "--model-key-file: no such file"; fi
 if [ -n "$cli_claude_config" ]; then
@@ -221,12 +220,14 @@ for folder in "$work_dir:/work" "$data_dir:/data" "$home_dir:/home/jupyter"; do
 done
 saved_mounts=()
 targets=' '
-for m in "${mounts[@]}"; do
+new=${#cli_mounts[@]}
+for m in "${cli_mounts[@]}" "${mounts[@]}"; do      # this command line's first: one of the last install gives way to them
+    new=$((new - 1))
     mode=rw rest=$m
     case $m in *:ro) mode=ro rest=${m%:ro} ;; *:rw) rest=${m%:rw} ;; esac
     src=${rest%%:*} dst=''
     [ "$rest" = "$src" ] || dst=${rest#*:}
-    src=$(realpath -e "${src/#\~\//$HOME/}") || die "--mount '$m': no such folder or file"
+    src=$(realpath -e "${src/#\~\//$HOME/}") || die "--mount '$m': no such folder or file$([ "$new" -ge 0 ] || echo " (from the last install; --no-mounts forgets those)")"
     [ -n "$dst" ] || dst=/work/$(basename "$src")
     plain_path "$src" "--mount"; plain_path "$dst" "--mount"
     [[ $dst == /* ]] || die "--mount '$m': the target $dst is not an absolute path"
@@ -236,7 +237,10 @@ for m in "${mounts[@]}"; do
         /opt/*|/usr/*|/etc/*|/bin/*|/sbin/*|/lib/*|/lib64/*|/var/*|/proc/*|/sys/*|/dev/*|/run/*)
             die "--mount '$m': $dst belongs to the image" ;;
     esac
-    [[ $targets != *" $dst "* ]] || die "--mount '$m': the container's $dst is taken"
+    if [[ $targets == *" $dst "* ]]; then
+        [ "$new" -lt 0 ] || die "--mount '$m': the container's $dst is taken"
+        continue
+    fi
     targets+="$dst "
     volume "$src" "$dst" "$mode"
     wait_for "$src"
@@ -245,14 +249,19 @@ done
 # The model server. The container has a network of its own, where this machine is host.docker.internal: podman knows it by
 # that name too, and a Basalt without a key answers to that one. This machine's name and main address lead back into the
 # container there; its other addresses do not, and stay as they are.
-main_address=$(ip -4 route get 192.0.2.1 2> /dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | sed -n 1p)
+main_address=$(ip -4 route get 192.0.2.1 2> /dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | sed -n 1p || true)     # no route: none
 [ -n "$main_address" ] || main_address=$(hostname -I 2> /dev/null | cut -d' ' -f1 || true)
-host_names=("$(uname -n)" "$(uname -n).local" ${main_address:+"$main_address"})
+full_name=$(hostname -f 2> /dev/null || true)
+host_names=("$(uname -n)" "$(uname -n).local" ${full_name:+"$full_name"} ${main_address:+"$main_address"})
 inside=host.docker.internal
 this_machine() {                                    # this_machine NAME: does it lead to this machine only from outside?
     local h
     case ${1,,} in localhost|127.*|0.0.0.0|"[::1]"|"[::]") return 0 ;; esac
     for h in "${host_names[@]}"; do [ "${h,,}" != "${1,,}" ] || return 0; done
+    [[ $1 =~ [A-Za-z] ]] || return 1                # another name of it, by what it resolves to
+    for h in $(getent ahosts "$1" 2> /dev/null | cut -d' ' -f1 | sort -u); do
+        case $h in 127.*|::1|"${main_address:-none}") return 0 ;; esac
+    done
     return 1
 }
 loopback_only() {                                   # loopback_only PORT: something listens there, and only on the loopback
@@ -409,4 +418,8 @@ elif systemctl --user -q is-active "$name.service"; then
 else
     echo "start: systemctl --user start $name"
 fi
-[ -z "$token_file" ] || echo "log in once per browser: $scheme://$host:$port/lab?token=\$(cat $token_file)"
+if [ -n "$token_file" ]; then
+    # The address with the token in it, for the user's own eyes: not into a log.
+    if [ -t 1 ]; then token=$(sed -n '1s/[[:space:]]*$//p' "$token_file"); else token="\$(cat $token_file)"; fi
+    echo "log in once per browser: $scheme://$host:$port/lab?token=$token"
+fi

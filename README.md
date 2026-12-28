@@ -32,10 +32,12 @@ This is the installer of the newest release, and it installs that release. It ne
 1. checks that this machine's podman and systemd can run the service;
 2. pulls the release's image, and verifies that this repository's release workflow built it, where the GitHub CLI `gh`
    is installed and logged in;
-3. makes the folders and a token for JupyterLab, writes the systemd unit, and starts it, now and at every boot.
+3. makes the folders and a token for JupyterLab, writes the systemd unit, and starts it, now and at every boot (it
+   switches lingering on for your user, or the service would wait for your login).
 
-At the end it prints a line `log in once per browser: …`. Open that address. To read the installer first, fetch it
-(`curl -fsSLO <the address above>`) and run it with `bash get.sh`; `bash get.sh --help` lists the options.
+At the end it prints an address, `log in once per browser: http://…`, with the token in it: open that one. Later, or in
+another browser, JupyterLab asks for the token, which is in `~/.config/jupyter-ai-runner/token`. To read the installer
+first, fetch it (`curl -fsSLO <the address above>`) and run it with `bash get.sh`; `bash get.sh --help` lists the options.
 
 Options go after `bash -s --`:
 
@@ -47,7 +49,7 @@ curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/downlo
 
 - **In a terminal:** *Launcher → Terminal* starts OpenCode. `/exit` leaves a plain shell, where `pi` starts Pi.
 - **In the chat panel** in the left sidebar: OpenCode answers, and you can choose Pi instead.
-- **From the host:** `podman exec -it -w /work jupyter-ai-runner opencode`
+- **From the host:** `podman exec -it -w /work jupyter-ai-runner opencode --standalone`
 
 > *Write a notebook that simulates a point charge between two plates, and draw its motion in 3D.*
 
@@ -60,8 +62,8 @@ tab only, because the agent's "run all cells" runs in every open one.
 | | |
 |---|---|
 | **Basalt on this machine** | is found by itself, if it was installed with [basalt-podman](https://github.com/devitops-com/basalt-podman) |
-| **Another server of yours** | `--model-server http://192.0.2.1:8080`, and `--model-key-file FILE` if it wants a key. It needs an OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`): vLLM, llama.cpp and Ollama have one. The agents ask it which model it serves. How long its context is, Basalt and vLLM say as well; for one that does not, set it in the agent's own configuration |
-| **A provider** | log in within the agent: `opencode auth login`, or `/login` in Pi. The login is kept |
+| **Another server of yours** | `--model-server http://192.0.2.1:8080`, and `--model-key-file FILE` if it wants a key. It needs an OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`): vLLM, llama.cpp and Ollama have one. The agents ask it which model it serves. How long its context is, Basalt and vLLM say as well; for one that does not, set it in the agent's own configuration. Codex needs `/v1/responses` as well |
+| **A provider** | log in within the agent: `opencode auth login`, or `/login` in Pi. The login is kept. OpenCode lists "Claude Agent" there, which this build of it does not have: for a Claude subscription, `install-agent claude` |
 
 ### Other agents
 
@@ -101,7 +103,7 @@ works all the same.
 | `/work/<name>` | any other folder of yours | `--mount DIR`, repeatable |
 
 `--mount ~/git/my-project` shows the folder in JupyterLab under its own name; `--mount /mnt/data:/work/data:ro` gives it
-another one and makes it read-only. A folder on a disk or share of its own is waited for: the service starts once it is
+another one and makes it read-only. It is added to the folders of earlier installs; `--no-mounts` forgets those. A folder on a disk or share of its own is waited for: the service starts once it is
 mounted. Everything the container writes belongs to you.
 
 ## Python packages
@@ -158,7 +160,9 @@ podman rmi $(podman images -q ghcr.io/devitops-com/jupyter-ai-runner)
 rm -r ~/.local/share/jupyter-podman ~/.config/jupyter-ai-runner     # the installers, the options and the token
 ```
 
-Your notebooks, and the agents with their logins, stay in `~/jupyter-ai-runner` until you delete that folder.
+Your notebooks, and the agents with their logins, stay in `~/jupyter-ai-runner` until you delete that folder. The
+installer has also allowed your user's services to run while you are not logged in; if no other service of yours needs
+that, `loginctl disable-linger` takes it back.
 
 ## When something does not work
 

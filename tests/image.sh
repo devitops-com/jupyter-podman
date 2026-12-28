@@ -172,15 +172,29 @@ check "OpenCode: a project's settings neither redirect it nor run" bash -c "
     podman exec '$id-main' grep -q clone.ipynb /tmp/stub.log && ! podman exec '$id-main' test -e /tmp/elsewhere.log && [ ! -e '$work/work/clone/ran' ]"
 check "OpenCode: asks for no more than the model has" main jq -se 'map(.max_completion_tokens // .max_tokens // 0) | max == 16384' /tmp/stub.log
 # Another model than at the start: a server that says its context as vLLM does, and refuses what does not fit in.
-main bash -c 'sed "s/\"id\": \"stub\"/\"id\": \"small\"/; s/\"context_length\": 65536/\"max_model_len\": 32768/" /tests/model_stub.py > /tmp/small.py'
+# Its name is a path, as llama.cpp and vLLM give the models of a folder.
+main bash -c 'sed "s#\"id\": \"stub\"#\"id\": \"/models/small-7B.gguf\"#; s/\"context_length\": 65536/\"max_model_len\": 32768/" /tests/model_stub.py > /tmp/small.py'
 podman exec -d "$id-main" python -I /tmp/small.py 18082 stub-key /tmp/small.log > /dev/null
 # shellcheck disable=SC2016  # for the shell in the container
 check "OpenCode: a model that changed since the start, with a small context" makes small.ipynb bash -c '
     export MODEL_SERVER_URL=http://127.0.0.1:18082; sleep 1; /opt/agents.sh models && timeout 60 opencode run "Make a notebook named small.ipynb"
-    jq -se "(map(.max_completion_tokens // .max_tokens // 0) | max == 8192) and .[0].model == \"small\"" /tmp/small.log; r=$?
+    jq -se "(map(.max_completion_tokens // .max_tokens // 0) | max == 8192) and .[0].model == \"/models/small-7B.gguf\"" /tmp/small.log; r=$?
     MODEL_SERVER_URL=http://127.0.0.1:18080 /opt/agents.sh models; exit $r'
-echo '{"permissions": [{"action": "jupyter_create_notebook", "resource": "*", "effect": "deny"}]}' > "$work/deny.json"
-check "OpenCode: what the user forbids is forbidden" bash -c "
+printf '// mine\n{"permissions": [{"action": "jupyter_create_notebook", "resource": "*", "effect": "deny"}]}\n' > "$work/deny.json"
+# shellcheck disable=SC2016  # for the shell in the container
+check "several terminals at once do not get in each other's way" main bash -c '
+    for _ in $(seq 10); do for _ in 1 2 3 4; do /opt/agents.sh models > /dev/null 2>&1 & pids="$pids $!"; done; done
+    for pid in $pids; do wait "$pid" || exit 1; done; jq -e .mcp /tmp/agents/opencode.json && ! ls /tmp/agents | grep "\.[0-9]"'
+# A terminal: its model server does not answer. OpenCode's asks what to do and says why; one for a plain shell does not.
+offers() {  # offers AGENT
+    local out
+    out=$(podman exec -it -e MODEL_SERVER_URL=http://127.0.0.1:1 -e AGENT="$1" -w /work "$id-main" \
+        timeout -s KILL 4 bash /opt/config/agent-shell.sh < /dev/null 2>&1 || true)
+    grep 'g: go on without it' <<< "$out"
+}
+check "a terminal says when the model server does not answer" offers opencode
+check "but not one that starts no agent that needs it" bash -c "$(declare -f offers); id='$id'; ! offers none"
+check "OpenCode: what the user forbids is forbidden, also with a comment in the file" bash -c "
     cp '$home/.config/opencode/opencode.json' '$work/mine.json'; cp '$work/deny.json' '$home/.config/opencode/opencode.json'
     podman exec -w /work '$id-main' bash -c '/opt/agents.sh models; timeout 60 opencode run \"Make a notebook named denied.ipynb\" < /dev/null'
     cp '$work/mine.json' '$home/.config/opencode/opencode.json'; podman exec '$id-main' /opt/agents.sh models; [ ! -e '$work/work/denied.ipynb' ]"

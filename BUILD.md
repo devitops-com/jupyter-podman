@@ -68,7 +68,7 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 
 | Agent | What this container adds | The user's own |
 |---|---|---|
-| OpenCode | `/tmp/agents/opencode.json` (`OPENCODE_CONFIG`) | `~/.config/opencode/opencode.json`; what it says of the same things wins |
+| OpenCode | `/tmp/agents/opencode.json` (`OPENCODE_CONFIG`) | `~/.config/opencode/opencode.json`; what it says, in plain JSON, of the server `jupyter` and the provider `local` wins, and so does every permission |
 | Pi | an extension, `config/pi/`, linked into `~/.pi/agent/extensions` | everything else in `~/.pi/agent` |
 | Codex | `/tmp/agents/codex.toml` (`/etc/codex/config.toml`) | `~/.codex/config.toml` |
 | Copilot | entries in `mcp-config.json`, `config.json`, `permissions-config.json` | the rest of these files |
@@ -101,8 +101,8 @@ On GitHub, `test.yml` builds the image and runs the first three for every pull r
 ### Browser tests
 
 `tests/browser/run.sh [URL]` runs against a JupyterLab that is up (default `http://localhost:8888`, with `install.sh`'s
-token): **S1** load, **S2** run a cell, **S3** restart the kernel, **S4** the output lands in the file, **S5** the
-janitor. They make a scratch notebook of their own. Do not run them while your own notebooks are open side by side.
+token): **S1** load, **S2** run a cell, **S3** restart the kernel, **S4** the output lands in the file, **S5** two
+restarts in a row. They make a scratch notebook of their own. Do not run them while your own notebooks are open side by side.
 
 They need work: S3 fails about one time in five, because the status of the kernel stays on "Starting" after a restart
 through the REST API (a fault of jupyter-server-documents, not of this image), and some of them can pass although
@@ -184,6 +184,9 @@ To make one:
 - **`main` is pushed last,** once the release is out, so that the README on GitHub never describes a version that cannot
   be installed yet. GitHub starts a workflow by hand only when it is on `main`, so **the first release** needs `main`
   pushed before it, and afterwards the package `jupyter-ai-runner` made public in its settings on GitHub.
+- **Settings of the repository** that all this relies on: private vulnerability reporting (SECURITY.md sends people
+  there), Dependabot alerts and security updates, secret scanning with push protection. CodeQL's default setup stays
+  off, because `code-scan.yml` runs it. Worth having: immutable releases, and a rule that protects the tags `v*`.
 - **Order:** build, tests, scan, SBOM, Debian's sources; then the push of `:vX.Y.Z`, the attestations, the release, and
   `:latest` last. A run that fails before the release leaves none; the same `publish` tries again, as tagged. A fault in
   the code itself takes a new version: hence the dry run.
@@ -214,7 +217,7 @@ there is a fix. GitHub reports that to the maintainer. A release for it is a pat
 | What | How |
 |---|---|
 | GitHub Actions, Python packages (`uv.lock`) | Dependabot proposes them weekly, a week after their release; `test.yml` builds and tests each proposal. By hand: `uv lock --upgrade-package <name>` |
-| uv, CPython, Bun, OpenCode, Pi (`image/Containerfile`), `pi-acp` (`image/pi-acp/`), the scanners (`.github/workflows/`) | by hand; `make pins` compares them with their projects' newest releases. Each needs its new SHA-256 |
+| uv, CPython, Bun, OpenCode, Pi (`image/Containerfile`), `pi-acp` (`image/pi-acp/`), the scanners (`.github/workflows/`) | by hand; `make pins` compares them with their projects' newest releases. Bun, OpenCode and Pi need their new SHA-256, the scanners their digest; uv and CPython only the version |
 | Debian, distroless | the newest at each release (`PULL=newer`) |
 
 - **OpenCode:** the SHA-256 is that of the source archive. Bun has to be the version that its `package.json` names

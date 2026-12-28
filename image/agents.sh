@@ -3,7 +3,7 @@
 # the workspace instructions (config/AGENTS.md); and the model server that install.sh names, if any. Run at every start
 # (entrypoint.sh) and by install-agent, for all of them: models pi codex copilot claude. Each part is a process of its own,
 # so that one that fails leaves the others alone. A terminal runs `models` before it starts an agent (agent-shell.sh): the
-# server may serve another model by then. That part fails when there is a server that does not answer.
+# server may serve another model by then. That part ends with status 3 when there is a server that does not answer.
 #
 # HOME belongs to the user: it is a folder of theirs, and holds the settings they make. So where an agent reads a second
 # configuration, that is what is written here (OpenCode, Codex), or a link to an extension (Pi). Claude Code and Copilot
@@ -37,8 +37,8 @@ merge() {
     mkdir -p "$(dirname "$file")"
     [ ! -s "$file" ] || old=$(sed '/^[[:space:]]*\/\//d' "$file")
     if new=$(jq -e "$@" <<< "$old"); then
-        printf '%s\n' "$new" > "$file.new"
-        mv "$file.new" "$file"
+        printf '%s\n' "$new" > "$file.$$"
+        mv "$file.$$" "$file"
     else
         warn "$file is not valid JSON: left as it is"
     fi
@@ -56,13 +56,13 @@ part_models() {
     echo "${key:-none}" > "$RUN_DIR/model-key"
     if [ -n "$url" ]; then
         if models=$(curl -fsS -m 5 -H @<(printf 'Authorization: Bearer %s\n' "${key:-none}") "$url/v1/models" | jq -ce '
-                [.data[] | {id: (.id | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._:/@+ -]*$"))),
+                [.data[] | {id: (.id | strings | select(test("^[A-Za-z0-9./~_][A-Za-z0-9._:/@+ ~-]*$"))),
                             context: ([.context_length, .max_model_len | numbers | floor] | first)}] | select(length > 0)'); then
-            jq -nc --arg url "$url" --argjson models "$models" '{$url, $models}' > "$SERVED.new"
-            mv "$SERVED.new" "$SERVED"
+            jq -nc --arg url "$url" --argjson models "$models" '{$url, $models}' > "$SERVED.$$"             # $$: two terminals may do this at once
+            mv "$SERVED.$$" "$SERVED"
             say "model server $url: $(jq -r 'map("\(.id) (context: \(.context // "not said"))") | join(", ")' <<< "$models")"
         else
-            answer=1
+            answer=3
             models=$(jq -ce --arg url "$url" 'select(.url == $url).models' "$SERVED" 2> /dev/null) || models='[]'
             warn "the model server $url does not answer, or names no model$([ "$models" = '[]' ] || echo ": taking what it served last time")"
         fi
@@ -71,7 +71,8 @@ part_models() {
     fi
 
     # OPENCODE_CONFIG names this file. OpenCode reads it after the user's own, ~/.config/opencode/opencode.json, so what
-    # that one says of the same things is repeated at its end. The limits: without them OpenCode takes 200,000 tokens, and
+    # that one says of the notebook tools' server and of the provider is repeated at its end. It says nothing of
+    # permissions: OpenCode allows the notebook tools by itself, and what the user forbids has to stay forbidden. The limits: without them OpenCode takes 200,000 tokens, and
     # asks for 32,000 with every request, which a smaller model refuses. The instructions in the work folder are named
     # here, because OpenCode reads nothing of a project by itself (OPENCODE_DISABLE_PROJECT_CONFIG). The MCP server is
     # reached over HTTP and not through the proxy: OpenCode waits two seconds for it, which the proxy may take to start.
@@ -85,9 +86,8 @@ part_models() {
             | if $models == [] then . else .providers.local.models = ($models | map((.context // 32768) as $context
                 | {key: .id, value: {limit: {$context, output: ([16384, ($context / 4 | floor)] | min)}}}) | from_entries) end
             | .providers.local *= ($user.providers.local? // {}) end
-        | .permissions += ($user.permissions? | arrays // [])
-        | .mcp.servers.jupyter *= ($user.mcp.servers.jupyter? // {})' /opt/config/opencode.json > "$RUN_DIR/opencode.json.new"
-    mv "$RUN_DIR/opencode.json.new" "$RUN_DIR/opencode.json"
+        | .mcp.servers.jupyter *= ($user.mcp.servers.jupyter? // {})' /opt/config/opencode.json > "$RUN_DIR/opencode.json.$$"
+    mv "$RUN_DIR/opencode.json.$$" "$RUN_DIR/opencode.json"
 
     # /etc/codex/config.toml leads to this file; ~/.codex/config.toml is the user's. JSON's strings are TOML's as well.
     jq -nr --arg url "$url" --argjson models "$models" --arg work "$WORK_DIR" --arg proxy "$PROXY" \
@@ -103,8 +103,8 @@ part_models() {
         "[sandbox_workspace_write]", "network_access = true", "writable_roots = [\"/venv\", \($cache | @json)]",
         "[mcp_servers.jupyter]", "command = \($proxy | @json)", "startup_timeout_sec = 30",
         "default_tools_approval_mode = \"approve\"",
-        "[mcp_servers.jupyter.env]", "JUPYTER_RUNTIME_DIR = \"/tmp/jupyter-runtime\""' > "$RUN_DIR/codex.toml.new"
-    mv "$RUN_DIR/codex.toml.new" "$RUN_DIR/codex.toml"
+        "[mcp_servers.jupyter.env]", "JUPYTER_RUNTIME_DIR = \"/tmp/jupyter-runtime\""' > "$RUN_DIR/codex.toml.$$"
+    mv "$RUN_DIR/codex.toml.$$" "$RUN_DIR/codex.toml"
     return "$answer"
 }
 

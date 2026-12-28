@@ -101,7 +101,7 @@ done
 if [ "$ready" = 1 ]; then
     echo "[entrypoint] JupyterLab is up (${SCHEME}, port ${PORT} of the container). To talk to the agent:"
     echo "[entrypoint]   browser: Launcher → Terminal (it starts ${AGENT:-opencode}), or the chat panel"
-    echo "[entrypoint]   host:    podman exec -it -w ${WORK_DIR} jupyter-ai-runner ${AGENT:-opencode}"
+    echo "[entrypoint]   host:    podman exec -it -w ${WORK_DIR} jupyter-ai-runner bash /opt/config/agent-shell.sh"
 elif kill -0 "$JUPYTER_PID" 2>/dev/null; then
     echo "[entrypoint] WARNING: server not confirmed up after 60s — continuing anyway" >&2
 fi

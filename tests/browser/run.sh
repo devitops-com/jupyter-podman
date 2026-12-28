@@ -11,9 +11,8 @@
 #   WORK_DIR  host dir mounted as /work in the container (default ../../work)
 #   TOKEN     the server's token (default: the one install.sh made, where there is one)
 #
-# The runner container uses --network=host, so localhost:8888 (and the MCP
-# endpoint on localhost:3001) are directly reachable from the host. Each run
-# creates a fresh timestamped scratch notebook in WORK_DIR (fresh JSD room,
+# Only JupyterLab's port is published on the host; the MCP server (port 3001) is
+# reachable inside the container alone. Each run creates a fresh timestamped scratch notebook in WORK_DIR (fresh JSD room,
 # no interference with real notebooks) and writes screenshots + console logs
 # to artifacts/<timestamp>/.
 set -euo pipefail
