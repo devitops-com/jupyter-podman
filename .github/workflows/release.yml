@@ -122,7 +122,7 @@ jobs:
       - name: Test the image, its systemd service and the release's files
         run: |
           failed=0
-          for t in image unit release; do "tests/$t.sh" "$IMAGE:latest" || failed=1; done
+          for t in image unit release browser/chat_sidebar; do "tests/$t.sh" "$IMAGE:latest" || failed=1; done
           exit "$failed"
 
       - name: Image facts and archive

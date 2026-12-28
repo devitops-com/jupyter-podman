@@ -56,11 +56,13 @@ WORKDIR /src
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-workspace --python "${PYTHON_VERSION}"
 
-# jupyter-server-documents 0.3.3 with the fix of its open PR #295. The script stops the build when the lines it
-# replaces are no longer there. Compiled again afterwards: the user of the image cannot write bytecode.
+# jupyter-server-documents 0.3.3 with the fix of its open PR #295, and jupyter-ai-tools 0.8.0 so that what the agent
+# opens stays in the background. Each script stops the build when the lines it replaces are no longer there. Compiled again afterwards: the user of the image cannot write bytecode.
 COPY patches/ patches/
 RUN /opt/venv/bin/python patches/jsd295_hotfix.py \
- && /opt/venv/bin/python -m compileall -q /opt/venv/lib/python3.14/site-packages/jupyter_server_documents/rooms
+ && /opt/venv/bin/python patches/open_in_background.py \
+ && /opt/venv/bin/python -m compileall -q /opt/venv/lib/python3.14/site-packages/jupyter_server_documents/rooms \
+    /opt/venv/lib/python3.14/site-packages/jupyter_ai_tools
 
 COPY change_feed/ change_feed/
 COPY harness/ harness/

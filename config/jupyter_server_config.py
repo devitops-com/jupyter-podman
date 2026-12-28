@@ -8,6 +8,8 @@ import hmac
 import os
 import shutil
 
+from jupyter_ai import DEFAULT_JUPYTER_SERVER_MCP_TOOLS
+
 c = get_config()  # noqa: F821  (provided by Jupyter)
 
 # --- server basics ---------------------------------------------------------
@@ -42,9 +44,6 @@ c.ServerApp.root_dir = os.environ.get("WORK_DIR", "/work")
 # jupyter_janitor: room-management REST levers (list/free YRoom lifecycle —
 #   the restart-free recovery lever for wedged room state).
 #
-# The notebook *tool list* is registered by jupyter-ai's
-# `jupyter_server_mcp.tools` entry point (DEFAULT_JUPYTER_SERVER_MCP_TOOLS),
-# which jupyter-server-mcp discovers automatically — no extra config needed.
 c.ServerApp.jpserver_extensions = {
     "jupyter_server_documents": True,
     "jupyter_server_mcp": True,
@@ -52,6 +51,14 @@ c.ServerApp.jpserver_extensions = {
     "jupyter_change_feed": True,
     "jupyter_janitor": True,
 }
+
+# --- the agent's tools --------------------------------------------------------
+# What is in front in JupyterLab is the researcher's: the agent works in the
+# background (patches/open_in_background.py). So of the tools that jupyter-ai
+# registers it does not get those that act on whatever is in front: select_cell,
+# execute_command (any command of JupyterLab) and the list of these commands.
+c.MCPExtensionApp.use_tool_discovery = False
+c.MCPExtensionApp.mcp_tools = [t for t in DEFAULT_JUPYTER_SERVER_MCP_TOOLS if not t.endswith(":select_cell")]
 
 # --- optional TLS (secure context for non-localhost browsing) ----------------
 # entrypoint.sh generates a self-signed pair when JUPYTER_TLS is set; serving
@@ -101,13 +108,8 @@ c.YRoomManager.auto_free_interval = 10**9
 # --- the chat beside the notebook ---------------------------------------------
 # A terminal, where the researcher talks to the agent, opens in the right sidebar
 # (labconfig/default_setting_overrides.json) and not as one more tab over the
-# notebook. As a split of the main area it would not stay visible: a notebook
-# that the agent opens goes on top of whatever has the focus there.
-# custom/custom.css makes that sidebar wide enough for an agent, and the extension
-# jupyter-podman-chat-focus keeps the keyboard in the chat, or in the cell, when the
-# agent opens or runs a notebook.
+# notebook. custom/custom.css makes that sidebar wide enough for an agent.
 c.LabApp.custom_css = True
-c.LabApp.extra_labextensions_path = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "labextensions")]
 
 # --- the agents, in the chat panel and in terminals ---------------------------
 # The chat panel offers every agent it finds a program for: OpenCode and Pi, and

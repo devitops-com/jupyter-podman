@@ -53,22 +53,24 @@ curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/downlo
 
 > *Write a notebook that simulates a point charge between two plates, and draw its motion in 3D.*
 
-The agent makes the notebook, runs it, reads the output and corrects its mistakes, and you see it happen. Edit or run a
-cell yourself at any time: the agent reads the notebook again before it goes on. Keep JupyterLab open in one browser
-tab only, because the agent's "run all cells" runs in every open one.
+The agent makes the notebook, runs it, reads the output and corrects its mistakes. The notebook opens in a tab in the
+background: click it to watch. Edit or run a cell yourself at any time: the agent reads the notebook again before it goes
+on. Keep JupyterLab open in one browser tab only: a second one can interrupt what the agent runs.
 
 ### The chat beside the notebook
 
 A terminal opens in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook while you write
-to the agent. A notebook that the agent opens comes to the front beside the chat, and the keyboard stays in the chat:
-what you are typing does not end up in the notebook. The same goes for the chat panel. While you type in a cell or in a
-text file, a notebook that the agent opens stays in a tab in the background, and the agent works on it there.
+to the agent. What is in front, and where you type, is yours alone: the agent opens and runs notebooks in the background,
+and a notebook comes to the front when you click its tab.
 
-- **A wider chat:** drag the sidebar's edge. It starts at 560 pixels and gets no narrower.
-- **More room for the notebook:** Ctrl+B hides the file browser. A click on the terminal's icon at the right edge hides
-  the chat, and shows it again.
-- **Terminals as tabs again:** *Settings → Settings Editor → JSON Settings Editor → JupyterLab Shell*, and there
-  `{"layout": {"multiple": {"Terminal": {"area": "main"}}}}`.
+- **A wider chat:** drag the sidebar's edge. It starts at 560 pixels, or two fifths of a small window, and gets no
+  narrower.
+- **More room for the notebook:** a click on the folder icon at the left edge hides the file browser, and a click on the
+  terminal's icon at the right edge hides the chat. Another click shows them again.
+- **The launcher is still in front of the notebook?** It stays open after it has started a terminal. Close its tab.
+- **Terminals as tabs again:** *Settings → Settings Editor → JSON Settings Editor → JupyterLab Shell*. Put
+  `{"layout": {"multiple": {"Terminal": {"area": "main"}}}}` under *User Preferences*, save it with Ctrl+S and reload the
+  page. It holds for the terminals you open from then on.
 
 ### The model
 

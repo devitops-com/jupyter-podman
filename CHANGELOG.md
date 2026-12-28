@@ -15,8 +15,8 @@ The first release: JupyterLab, driven by a coding agent, in a rootless container
 - OpenCode and Pi are in the image, ready in terminals and in JupyterLab's chat panel, with the notebook tools, the
   workspace instructions and a model server of your own. A Basalt that basalt-podman installed on the machine is found
   by itself.
-- A terminal opens beside the notebook, in the right sidebar, and keeps the keyboard when the agent opens a notebook.
-  While you type in a cell, such a notebook opens in a tab in the background.
+- A terminal opens beside the notebook, in the right sidebar. What the agent opens stays in a tab in the background until
+  you click it.
 - `install-agent` installs Claude Code, Codex or GitHub Copilot CLI from their vendors. They stay across restarts and
   updates of the image, and are updated by their own commands.
 - A distroless runtime without root, with one Python: the CPython 3.14 that uv manages, and every package pinned.
@@ -29,5 +29,6 @@ For whoever ran this repository's container before it had releases:
 - Claude Code is no longer in the image: `install-agent claude`, and `./install.sh --agent claude --now` to have terminals
   start it. Its state in `claude-data/` is copied into the new home folder (`home/`) on the first install from the
   checkout; the old folder stays as it is.
-- A terminal tab that JupyterLab remembers from before comes back over the notebook, once: close it and open a new one.
+- A terminal tab that JupyterLab remembers from before still opens over the notebook, until you close it. A new one opens
+  in the sidebar.
 - JupyterLab listens on this machine alone and wants a token. `--listen` and `--tls` open it to the network.

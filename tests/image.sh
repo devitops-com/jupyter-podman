@@ -259,6 +259,31 @@ assert c[\"mcp_servers\"][\"jupyter\"][\"default_tools_approval_mode\"] == \"app
 check "Copilot: trusts /work beside the user's folders" main jq -e '.trustedFolders == ["/mine", "/work"]' /home/jupyter/.copilot/config.json
 check "Copilot: a file that is not JSON is left as it is" main grep -qx 'not JSON' /home/jupyter/.copilot/mcp-config.json
 
+# --- the chat beside the notebook: its settings and its CSS are there, and no tool acts on what is in front
+cat > "$work/lab.py" <<'PY'
+import asyncio, json, urllib.request
+from fastmcp import Client
+from jsonschema import validate
+def get(path): return urllib.request.urlopen(f"http://localhost:8888{path}").read().decode()
+assert "/custom/custom.css" in get("/lab") and ".jp-Terminal" in get("/custom/custom.css"), "custom.css is not loaded"
+def setting(plugin, name):
+    schema = json.loads(get(f"/lab/api/settings/{plugin}"))["schema"]
+    # An override of a setting that JupyterLab does not have is taken without a word, and is all there is of it then.
+    assert "type" in schema["properties"].get(name, {}), f"JupyterLab has no setting {name} in {plugin} any more"
+    validate({name: schema["properties"][name]["default"]}, schema)
+    return schema["properties"][name]["default"]
+layout = setting("@jupyterlab/application-extension:shell", "layout")
+assert layout["multiple"].get("Terminal") == layout["single"].get("Terminal") == {"area": "right"}, layout
+assert setting("@jupyterlab/apputils-extension:notification", "fetchNews") == "false"
+assert setting("@jupyterlab/apputils-extension:notification", "checkForUpdates") is False
+async def tools():
+    async with Client("http://localhost:3001/mcp") as client: return {tool.name for tool in await client.list_tools()}
+names = asyncio.run(tools())
+assert {"create_notebook", "open_file", "run_cell", "run_all_cells"} <= names, names
+assert not {"select_cell", "execute_command", "list_all_commands"} & names, names
+PY
+check "JupyterLab has the chat's settings and CSS, and the agent no tool for what is in front" main python - < "$work/lab.py"
+
 # --- a room is freed: the notebook runs on afterwards, and what cannot be saved is not thrown away
 cat > "$work/janitor.py" <<'PY'
 import json, os, sys, time, urllib.error, urllib.request

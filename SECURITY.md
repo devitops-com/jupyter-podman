@@ -41,9 +41,10 @@ What it does not give:
   enough (`--mount DIR:/work/NAME:ro`), and keep the folders under version control or backed up.
 - **The agents' logins are within its reach.** What is in the container's HOME, the logins of all agents and the key of
   the model server among it, can be read by every agent and every notebook.
-- **HOME stays.** What an agent or a notebook puts there runs again after a restart: a program in `~/.local/bin`, an
-  entry in `~/.bashrc`, an extension of an agent. A start from scratch: stop the service, move the home folder away,
-  start it.
+- **HOME and the data folder stay.** What an agent or a notebook puts there runs again after a restart: a program in
+  `~/.local/bin`, an entry in `~/.bashrc`, an extension of an agent; in `/data`, an extension or a kernel of JupyterLab.
+  A start from scratch: stop the service, move the home folder and the data folder away, start it. Your notebooks are in
+  neither of them; the agents' logins and JupyterLab's settings are.
 - **The agents ask little.** The notebook tools are allowed without a question in every agent. OpenCode asks before it
   reads `.env` files and otherwise allows everything by default, and Pi never asks. The container is the boundary, not
   the agent's questions.

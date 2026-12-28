@@ -44,3 +44,7 @@ jobs:
       - name: tests/release.sh
         if: success() || failure()
         run: tests/release.sh
+      # With the runner's own Node.js and Chrome.
+      - name: tests/browser/chat_sidebar.sh
+        if: success() || failure()
+        run: tests/browser/chat_sidebar.sh

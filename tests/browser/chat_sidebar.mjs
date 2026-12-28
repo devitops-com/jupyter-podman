@@ -1,153 +1,224 @@
 #!/usr/bin/env node
-// The chat beside the notebook, for a researcher who writes to the agent. Started by chat_sidebar.sh.
-//
-// What the researcher types goes to `cat` in the terminal and comes back as a file, so a lost key is seen.
+// The chat beside the notebook, in a browser: the researcher types, the agent works, and what is in front stays there,
+// with the keyboard. Started by chat_sidebar.sh, which makes the container. agent() calls an MCP tool of the server, as
+// an agent does.
+import { chromium } from 'playwright';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { agent, asked, assert, check, failures, finish, hasRun, inFront, notebook, openLab, openTerminal, screen, sleep, until, WORK_DIR } from './chat_common.mjs';
 
+const { URL, TOKEN, CONTAINER, WORK_DIR } = process.env;
 const MIN_WIDTH = 560; // config/custom/custom.css
+const ART = path.resolve(import.meta.dirname, 'artifacts', `chat_sidebar-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`);
+fs.mkdirSync(ART, { recursive: true });
 
-// The researcher types without a pause, from before the agent acts until well after.
-async function typeWhile(page, act, between = async () => undefined) {
-    const file = path.join(WORK_DIR, 'typed.txt');
-    fs.rmSync(file, { force: true });
-    await page.keyboard.type('cat > /work/typed.txt\n');
-    await page.waitForTimeout(500);
-    let acting = true;
-    let end = Infinity;
-    const acted = act().finally(() => { acting = false; end = Date.now() + 2500; });
-    acted.catch(() => undefined);
-    let text = '';
-    while (acting || Date.now() < end) {
-        const next = 'add a bar and dd xx '[text.length % 20]; // a, b, d d and x are notebook shortcuts
-        await page.keyboard.type(next);
-        text += next;
-        await between(text.length);
-        await sleep(40);
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const written = file => (fs.existsSync(path.join(WORK_DIR, file)) ? fs.readFileSync(path.join(WORK_DIR, file), 'utf8') : '');
+let failed = 0;
+async function check(name, test) {
+    try {
+        console.log(`ok    ${name}${await test().then(info => (info ? ` (${info})` : ''))}`);
+    } catch (e) {
+        failed++;
+        console.log(`FAIL  ${name}\n        ${e.message.split('\n')[0]}`);
     }
-    // Back to the shell in any case: the next check needs it.
-    if ((await screen(page)).focus !== 'chat') await page.locator('.jp-Terminal').first().click();
-    await page.keyboard.type('\n');
-    await page.keyboard.press('Control+d');
-    await page.waitForTimeout(500);
-    await acted;
-    const arrived = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd() : '';
-    assert(arrived === text.trimEnd(), `of ${text.trimEnd().length} characters typed, ${arrived.length} reached the chat`);
-    return `${text.length} characters typed`;
+    await page.screenshot({ path: path.join(ART, `${name.replace(/\W+/g, '-')}.png`) });
 }
 
-notebook('second', '2 + 2');
-notebook('tally', 'with open("/work/ran.txt", "a") as f: f.write("x")');
-notebook('slow', 'import time; time.sleep(6)');
-notebook('nokernel', '3 + 3', { kernelspec: { name: 'gone', display_name: 'Gone', language: 'python' } });
+function notebook(name, ...sources) {
+    const cells = sources.map((source, i) => ({ cell_type: 'code', metadata: {}, id: `code${i + 1}`, source, outputs: [], execution_count: null }));
+    const kernelspec = { name: 'python3', display_name: 'Python 3 (ipykernel)', language: 'python' };
+    fs.writeFileSync(path.join(WORK_DIR, `${name}.ipynb`), JSON.stringify({ cells, metadata: { kernelspec }, nbformat: 4, nbformat_minor: 5 }));
+}
+const writes = (file, text) => `with open("/work/${file}", "a") as f: f.write("${text}")`;
 
-const page = await openLab();
-await check(page, 'a terminal opens beside the notebook, wide enough', async () => {
-    const s = await openTerminal(page);
-    await agent('open_file', { file_path: 'first.ipynb' });
-    const both = await until(page, 'the notebook and the terminal side by side', now => inFront('first')(now) && now.beside);
-    assert(both.terminal.width >= MIN_WIDTH, `the terminal is ${both.terminal.width} px wide`);
-    return `notebook ${both.width} px, chat ${s.terminal.width} px`;
+const CALL = `
+import asyncio, json, sys
+from fastmcp import Client
+async def main():
+    async with Client("http://localhost:3001/mcp") as client:
+        result = await client.call_tool(sys.argv[1], json.loads(sys.argv[2]))
+        print(result.content[0].text if result.content else "")
+asyncio.run(main())`;
+const agent = (tool, args) => new Promise((done, fail) => {
+    const child = execFile('podman', ['exec', '-i', CONTAINER, '/opt/venv/bin/python', '-', tool, JSON.stringify(args)], (error, out, err) => {
+        if (error) return fail(new Error(`${tool}: ${err.trim().split('\n').pop()}`));
+        // create_notebook answers with a sentence, add_cell with nothing, the others with JSON.
+        return /error|"success": ?false/i.test(out) && !/status_by_cell_id/.test(out) ? fail(new Error(`${tool}: ${out.trim()}`)) : done(out);
+    });
+    child.stdin.end(CALL);
 });
-if (failures()) await finish(page); // the rest needs it
-await check(page, 'JupyterLab does not ask about news over the chat', async () => {
-    await sleep(3000); // it asks as soon as it is up
+
+// What the researcher sees. By the tabs, not by what is visible: the browser counts a tab in the background as visible.
+const screen = () => page.evaluate(() => {
+    const tabs = [...document.querySelectorAll('#jp-main-dock-panel .lm-TabBar-tab')];
+    const front = tabs.find(tab => tab.classList.contains('lm-mod-current'));
+    const panel = document.getElementById(front?.dataset.id);
+    const terminal = document.querySelector('.jp-Terminal')?.getBoundingClientRect();
+    const focused = document.activeElement;
+    const name = tab => tab?.textContent.trim().replace('.ipynb', '');
+    return {
+        front: name(front), tabs: tabs.map(name), id: panel?.id,
+        cells: panel?.querySelectorAll('.jp-Cell').length,
+        kernel: panel?.querySelector('.jp-Notebook-ExecutionIndicator')?.dataset.status,
+        chat: terminal?.width ? Math.round(terminal.width) : 0,
+        beside: Boolean(terminal?.width && panel && panel.getBoundingClientRect().right <= terminal.left + 1),
+        keyboard: focused.closest('.jp-Terminal') ? 'chat' : focused.closest('.cm-editor') ? 'cell' : focused.closest('.jp-Notebook') ? 'notebook' : focused.tagName,
+    };
+});
+async function until(what, test, timeout = 20000) {
+    const end = Date.now() + timeout;
+    let now;
+    while (Date.now() < end) { now = await screen(); if (test(now)) return now; await sleep(100); }
+    throw new Error(`not seen: ${what}; the screen: ${JSON.stringify(now)}`);
+}
+
+// The researcher types without a pause, from before the agent acts until well after. Letters that are shortcuts of a
+// notebook: a and b add a cell, x cuts one, d d deletes one.
+async function typeWhile(act) {
+    const before = await screen();
+    let acting = true;
+    const acted = act().finally(() => { acting = false; });
+    acted.catch(() => undefined);
+    let text = '';
+    for (let after = 0; after < 40; after += acting ? 0 : 1) {
+        await page.keyboard.type('add a bar and dd xx '[text.length % 20]);
+        text += 'add a bar and dd xx '[text.length % 20];
+        await sleep(40);
+    }
+    await acted;
+    const now = await screen();
+    for (const what of ['front', 'cells', 'keyboard']) assert(now[what] === before[what], `${what}: ${before[what]}, then ${now[what]}`);
+    return text.trimEnd();
+}
+async function typeInChatWhile(act) {
+    fs.rmSync(path.join(WORK_DIR, 'typed.txt'), { force: true });
+    await page.locator('.jp-Terminal').first().click();
+    await page.keyboard.type('cat > /work/typed.txt\n');
+    await sleep(500);
+    const text = await typeWhile(act);
+    await page.keyboard.type('\n');
+    await page.keyboard.press('Control+d');
+    await sleep(500);
+    const arrived = written('typed.txt').trimEnd();
+    assert(arrived === text, `of ${text.length} characters typed, ${arrived.length} reached the chat`);
+    return `${text.length} characters typed`;
+}
+async function typeInCellWhile(act) {
+    const editor = page.locator(`[id="${(await screen()).id}"] .jp-CodeCell .cm-content`).first();
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('\n# ');
+    const text = await typeWhile(act);
+    const arrived = (await editor.innerText()).split('\n').pop().slice(2).trimEnd();
+    assert(arrived === text, `of ${text.length} characters typed, ${arrived.length} reached the cell`);
+    return `${text.length} characters typed`;
+}
+// All that an agent does with a notebook, a new one and one that is there.
+async function work(made, there) {
+    await agent('create_notebook', { file_path: `${made}.ipynb` });
+    await agent('add_cell', { file_path: `${made}.ipynb`, content: writes('made.txt', made) });
+    await agent('run_all_cells', { file_path: `/work/${made}.ipynb` }); // as create_notebook names it
+    await agent('open_file', { file_path: `${there}.ipynb` });
+    await agent('run_cell', { file_path: `/work/${there}.ipynb`, cell_id: 'code1' });
+    await agent('open_file', { file_path: `nokernel-${there}.ipynb` });
+    const { tabs } = await screen();
+    assert(tabs.includes(made) && tabs.includes(there), `no tab of the agent's notebooks: ${tabs}`);
+}
+
+async function launch() {
+    const ways = [{}, { channel: 'chrome' }, { executablePath: '/usr/bin/chromium' }, ...(process.env.CHROME ? [{ executablePath: process.env.CHROME }] : [])];
+    const errors = [];
+    for (const way of ways) {
+        try { return await chromium.launch(way); } catch (e) { errors.push(e.message.split('\n')[0]); }
+    }
+    throw new Error(`no browser: ${errors.join('; ')}`);
+}
+
+notebook('mine', writes('mine.txt', 'x'));
+notebook('there', writes('there.txt', 'x'));
+notebook('there2', writes('there.txt', 'x'));
+notebook('order', ...[1, 2, 3, 4, 5].map(i => writes('order.txt', i)));
+notebook('fails', writes('fails.txt', 1), 'raise ValueError("no")', ...Array(100).fill(writes('fails.txt', 3)));
+notebook('slow', 'import time; time.sleep(12)', writes('slow.txt', 'x'));
+for (const name of ['there', 'there2']) { // without the name of a kernel
+    const file = path.join(WORK_DIR, `nokernel-${name}.ipynb`);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(written(`${name}.ipynb`)), metadata: {} }));
+}
+const browser = await launch();
+const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+await context.request.get(`${URL}/lab`, { headers: { Authorization: `token ${TOKEN}` } });
+const page = await context.newPage();
+const errors = [];
+const asked = []; // JupyterLab's requests for news and updates
+page.on('pageerror', e => errors.push(String(e)));
+page.on('request', r => { if (/\/lab\/api\/(news|update)/.test(r.url())) asked.push(r.url()); });
+await page.goto(`${URL}/lab`);
+await until('the launcher', now => now.front === 'Launcher', 60000);
+
+await check('the only notebook, made by the agent: it stays behind the launcher', async () => {
+    await agent('create_notebook', { file_path: 'only.ipynb' });
+    const now = await until('its tab', s => s.tabs.includes('only'));
+    await sleep(2000);
+    assert((await screen()).front === 'Launcher' && now.tabs.length === 2, `in front: ${(await screen()).front}, of ${now.tabs}`);
+});
+await check('a click on its tab brings it to the front', async () => {
+    await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'only.ipynb' }).click();
+    await until('it, in front', now => now.front === 'only');
+});
+await check('a terminal opens beside the notebook, wide enough', async () => {
+    await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'Launcher' }).click();
+    await page.locator('.jp-LauncherCard', { hasText: 'Terminal' }).first().click();
+    await until('a terminal', now => now.chat);
+    await page.locator('.jp-DirListing-item', { hasText: 'mine.ipynb' }).dblclick();
+    const now = await until('the notebook, and the terminal beside it', s => s.front === 'mine' && s.kernel === 'idle' && s.beside);
+    assert(now.chat >= MIN_WIDTH, `the terminal is ${now.chat} px wide`);
+});
+await check('JupyterLab does not ask about news over the chat', async () => {
     const says = await page.locator('.Toastify__toast').allInnerTexts();
     assert(says.length === 0, `it says: ${says.join('; ')}`);
     assert(asked.length === 0, `it looks for news or updates: ${asked}`);
 });
-await page.locator('.jp-Terminal').first().click();
-
-for (const [what, name] of [['a notebook', 'second'], ['a notebook that is already open', 'first']]) {
-    await check(page, `the agent opens ${what}: it comes to the front, and no key is lost`, async () => {
-        const typed = await typeWhile(page, () => agent('open_file', { file_path: `${name}.ipynb` }));
-        const s = await until(page, `${name} in front, beside the chat`, now => inFront(name)(now) && now.beside);
-        assert(s.cells === 2 && s.focus === 'chat', `${s.cells} cells (of 2), the keyboard is in: ${s.focus}`);
-        return typed;
+await check('the agent makes, opens and runs notebooks while the researcher writes to it: no key is lost', () => typeInChatWhile(() => work('made', 'there')));
+await check('the same while the researcher types in a cell', () => typeInCellWhile(() => work('made2', 'there2')));
+await check('the same while the agent runs the notebook that the researcher types in', async () => {
+    const typed = await typeInCellWhile(async () => {
+        await agent('run_all_cells', { file_path: 'mine.ipynb' });
+        await agent('run_cell', { file_path: 'mine.ipynb', cell_id: 'code1' });
     });
-}
-await check(page, 'the same after the sidebar was made wider: its edge is outside of it', async () => {
-    const { terminal } = await screen(page);
-    await page.mouse.move(terminal.left - 2, 450);
-    await page.mouse.down();
-    await page.mouse.move(terminal.left - 60, 450, { steps: 5 });
-    await page.mouse.up();
-    const wider = (await screen(page)).terminal.width;
-    assert(wider > terminal.width, `the sidebar was not made wider: ${terminal.width} px, then ${wider} px`);
-    await sleep(600);
-    const typed = await typeWhile(page, () => agent('open_file', { file_path: 'second.ipynb' }));
-    await until(page, 'second in front, beside the chat', now => inFront('second')(now) && now.beside && now.focus === 'chat');
-    return `${wider} px, ${typed}`;
-});
-await check(page, 'the same while the researcher clicks in the chat', async () => {
-    const click = async n => { if (n % 4 === 0) await page.locator('.jp-Terminal').first().click({ position: { x: 200, y: 300 } }); };
-    const typed = await typeWhile(page, () => agent('open_file', { file_path: 'first.ipynb' }), click);
-    await until(page, 'first in front, beside the chat', now => inFront('first')(now) && now.beside && now.focus === 'chat');
+    assert(written('mine.txt') === 'xx', `the cell ran ${written('mine.txt').length} times, not 2`);
     return typed;
 });
-await check(page, 'the agent runs a notebook: once, and no key is lost', async () => {
-    // Open first, with its kernel up: run_all_cells of jupyter-ai-tools 0.8.0 on a notebook that is not open yet
-    // reports success and runs nothing.
-    await agent('open_file', { file_path: 'tally.ipynb' });
-    await until(page, 'tally with an idle kernel', now => inFront('tally')(now) && now.kernel === 'idle', 20000);
-    const typed = await typeWhile(page, () => agent('run_all_cells', { file_path: 'tally.ipynb' }));
-    const s = await until(page, 'tally in front, beside the chat', now => inFront('tally')(now) && now.beside);
-    await hasRun(1);
-    assert(s.cells === 2 && s.focus === 'chat', `${s.cells} cells (of 2), the keyboard is in: ${s.focus}`);
-    return typed;
+await check('what the agent ran, ran once', async () => {
+    assert(written('made.txt') === 'mademade2', `made: ${written('made.txt')}`);
+    assert(written('there.txt') === 'xx', `there: ${written('there.txt')}`);
 });
-await check(page, 'a researcher who works in the notebook stays there', async () => {
-    const { id } = await screen(page);
-    await page.locator(`[id="${id}"] .jp-CodeCell .jp-InputPrompt`).first().click();
-    await page.keyboard.press('Control+Enter');
-    await hasRun(2);
-    assert((await screen(page)).focus === 'notebook', `after Ctrl+Enter the keyboard is in: ${(await screen(page)).focus}`);
-    await agent('open_file', { file_path: 'second.ipynb' });
-    await page.waitForTimeout(2000);
-    const s = await until(page, 'second in front', inFront('second'));
-    assert(s.focus === 'notebook', `after the agent opened a notebook the keyboard is in: ${s.focus}`);
+await check('"run all cells" opens a notebook that is not open, and runs its cells in order', async () => {
+    const answer = await agent('run_all_cells', { file_path: 'order.ipynb' });
+    assert(written('order.txt') === '12345', `ran: ${written('order.txt')}`);
+    assert((answer.match(/"ok"/g) ?? []).length === 5, `the agent is told: ${answer.trim()}`);
+    assert((await screen()).front === 'mine', `in front: ${(await screen()).front}`);
 });
-await check(page, 'a researcher who leaves the chat during a long run is not taken back', async () => {
-    await page.locator('.jp-Terminal').first().click();
-    await agent('open_file', { file_path: 'slow.ipynb' });
-    await until(page, 'slow with an idle kernel', now => inFront('slow')(now) && now.kernel === 'idle', 20000);
-    const run = agent('run_all_cells', { file_path: 'slow.ipynb' });
-    await until(page, 'slow with a busy kernel', now => now.kernel === 'busy');
-    await page.locator('.lm-MenuBar-itemLabel', { hasText: 'View' }).click();
-    await page.locator('.lm-Menu-itemLabel', { hasText: 'Activate Command Palette' }).click();
-    await page.keyboard.type('Activate Previous Tab', { delay: 20 });
-    await sleep(700); // longer than a click counts as the reason for a focus move
-    await page.keyboard.press('Enter');
-    await sleep(700);
-    const s = await screen(page);
-    assert(s.kernel !== 'busy' || !inFront('slow')(s), `still slow in front: the command did not run: ${JSON.stringify(s)}`);
-    assert(s.focus !== 'chat', 'the keyboard went back to the chat');
-    await run;
-    await sleep(1500);
-    assert((await screen(page)).focus !== 'chat', 'the keyboard went back to the chat when the run ended');
+await check('"run all cells" stops at a cell that fails, and says so', async () => {
+    const answer = await agent('run_all_cells', { file_path: 'fails.ipynb' });
+    await sleep(1000);
+    assert(written('fails.txt') === '1', `ran: ${written('fails.txt')}`);
+    assert(/{"code1": ?"ok", ?"code2": ?"error"}/.test(answer.replace(/\s+/g, ' ')), `the agent is told: ${answer.trim()}`);
 });
-await check(page, 'a shortcut of JupyterLab takes the researcher out of the chat', async () => {
-    await page.locator('.jp-Terminal').first().click();
-    await sleep(600); // longer than a click counts as the reason for a focus move
-    const before = (await screen(page)).front[0];
-    await page.keyboard.press('Control+Shift+BracketRight');
-    await sleep(700);
-    const s = await screen(page);
-    assert(s.front[0] !== before && s.focus !== 'chat', `in front: ${before}, then ${s.front[0]}; the keyboard is in: ${s.focus}`);
+await check('"run all cells" goes on after the agent has its answer', async () => {
+    const answer = await agent('run_all_cells', { file_path: 'slow.ipynb' });
+    assert(/timed_out/.test(answer) && written('slow.txt') === '', `the agent is told: ${answer.trim()}`);
+    for (let i = 0; i < 100 && !written('slow.txt'); i++) await sleep(100);
+    assert(written('slow.txt') === 'x', 'the second cell did not run');
 });
-await check(page, 'a question that JupyterLab asks keeps the keyboard', async () => {
-    await page.locator('.jp-Terminal').first().click();
-    await agent('open_file', { file_path: 'nokernel.ipynb' });
-    await until(page, 'the kernel question', now => now.focus === 'dialog');
-    await page.waitForTimeout(1500);
-    assert((await screen(page)).focus === 'dialog', `the keyboard is in: ${(await screen(page)).focus}`);
-    await page.locator('.jp-Dialog button', { hasText: 'No Kernel' }).click();
-});
-await check(page, 'the layout is there again after a reload', async () => {
-    await page.waitForTimeout(2000); // JupyterLab saves it a second after the last change
+await check('the layout is there again after a reload', async () => {
+    await sleep(2000); // JupyterLab saves it a second after the last change
     await page.reload();
-    const s = await until(page, 'a notebook and the terminal side by side', now => now.beside, 60000);
-    assert(s.terminal.width >= MIN_WIDTH, `the terminal is ${s.terminal.width} px wide`);
+    const now = await until('a notebook, and the terminal beside it', s => s.beside, 60000);
+    assert(now.chat >= MIN_WIDTH, `the terminal is ${now.chat} px wide`);
 });
-await finish(page);
+await check('no error in the page', async () => assert(errors.length === 0, `${errors.length}: ${errors[0]}`));
+await browser.close();
+console.log(failed ? `${failed} failed; screenshots: ${ART}` : 'all passed');
+process.exit(failed ? 1 : 0);

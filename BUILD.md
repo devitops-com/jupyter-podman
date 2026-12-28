@@ -14,10 +14,10 @@ protected and how a release is verified. `make` lists every workflow as a comman
 | `image/health.sh` | the unit's health checks |
 | `image/image-check.py` | the image checks itself at the end of the build |
 | `image/pi-acp/`, `image/notices.sh` | the adapter between JupyterLab's chat and Pi; the collector of npm packages' licences |
-| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`), [the chat beside the notebook](#the-chat-beside-the-notebook) (`labconfig/`, `custom/`, `labextensions/`) |
+| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`), [the chat beside the notebook](#the-chat-beside-the-notebook) (`labconfig/`, `custom/`) |
 | `pyproject.toml`, `uv.lock` | the Python packages, each at one version, by its hash |
 | `janitor/`, `change_feed/`, `harness/` | this repository's own packages: [the janitor](#the-janitor), and [an experiment](#the-change-feed-and-the-repl) |
-| `patches/` | a fix for a bug of jupyter-server-documents that is not released yet |
+| `patches/` | a fix for a bug of jupyter-server-documents that is not released yet; [the agent works in the background](#the-chat-beside-the-notebook) |
 | `build.sh`, `install.sh`, `quadlet/` | build the image; write the systemd unit from the template |
 | `get.sh`, `release.sh`, `.github/` | the installer of a release; [releases](#releases) and CI |
 | `tests/` | [the tests](#tests) |
@@ -93,11 +93,12 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 | `tests/unit.sh` | `install.sh` with its options, and the service that Quadlet makes of its unit, under this user's systemd by another name |
 | `tests/release.sh` | the files of a release: `get.sh` installs from them, and refuses what is not theirs |
 | `tests/agents.sh` | `install-agent` with the vendors' real installers, an older version first, and each agent's own update. Large downloads; run it before a release |
-| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and three containers of its own; about a minute. Needs Node.js on the host |
+| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless browser and a container of its own; about a minute. Needs Node.js, and Chrome or Chromium, on the host (`npx playwright install chromium` in `tests/browser` fetches one) |
 | `tests/browser/run.sh` | a JupyterLab that is up, in a headless Chromium, below |
 | `tests/test_feed_latency.py`, `tests/test_harness_connect.py` | for [the experiment](#the-change-feed-and-the-repl) |
 
-On GitHub, `test.yml` builds the image and runs the first three for every pull request and every push to `main`.
+On GitHub, `test.yml` builds the image and runs the first three, and the chat's, for every pull request and every push to
+`main`.
 
 ### Browser tests
 
@@ -121,8 +122,8 @@ notebook to the front first (`ensureScratchActive`).
 - **A notebook's live document is never freed** (`auto_free_interval`). jupyter-server-documents 0.3.3 frees it a few
   minutes after its last tab is closed, and with it the connection to the kernel: opened again, the notebook refuses
   every run.
-- **`run_all_cells` and `execute_command`** go through the browser, and run in every open tab. `run_cell` runs on the
-  server and needs none.
+- **`open_file`, `run_all_cells` and `run_cell`** go through the browser. With two tabs open both get the command, and the
+  first answer counts. With none, `run_cell` runs on the server.
 - **An agent sees the researcher's edits when it reads the notebook again.** `config/AGENTS.md` tells it to do that
   before it edits or runs.
 - **The Launcher's Terminal button is the button for the agent,** because JupyterLab has no way to add an entry to the
@@ -132,23 +133,12 @@ notebook to the front first (`ensureScratchActive`).
 
 ### The chat beside the notebook
 
-| In `config/` | What it does |
+| | What it does |
 |---|---|
-| `labconfig/default_setting_overrides.json` | puts terminals into the right sidebar, and switches off JupyterLab's question about news, which covered the agent's input line. An answer of "no" would have it look for a newer JupyterLab, so that is off too. The user's own settings win over it |
-| `custom/custom.css` | the sidebar's least width while it shows a terminal |
-| `labextensions/jupyter-podman-chat-focus/` | keeps the keyboard where the user types when the agent opens a notebook, which JupyterLab would give it to. Written by hand as one file, so it needs no Node.js and no build |
-
-The keyboard goes back to the chat only if the user did nothing in the last half second that moves it: no click outside
-the chat, no Tab, no shortcut.
-
-While the user types in a cell or a text file, a notebook that the agent opens goes to a tab in the background. The
-agent's `run_all_cells` is two commands, "open this notebook" and "run the one in front", and the one in front is now the
-user's. So the extension points the agent's commands at the notebook that the agent opened last, until another one comes
-to the front. A command that only acts on the tab in front, like closing it, brings the agent's to the front first. The
-agent's commands are the events of `jupyterlab-commands-toolkit`; the user's own are left alone.
-
-When the agent runs all cells of the notebook that the user types in, JupyterLab leaves the cell and selects the last one.
-The extension puts the cursor back at once. Other commands of the agent that select a cell are left alone.
+| `config/labconfig/default_setting_overrides.json` | puts terminals into the right sidebar, and switches off JupyterLab's question about news, which covered the agent's input line. An answer of "no" would have it look for a newer JupyterLab, so that is off too. A notebook that names no kernel gets Python, without a question in front of what the user types. The user's own settings win over it |
+| `config/custom/custom.css` | the sidebar's least width while it shows a terminal |
+| `patches/open_in_background.py` | What the agent opens stays in the background, always, and what is in front stays there with the keyboard. `open_file` and `create_notebook` open with the option `background` of `jupyterlab-ai-commands`. `run_all_cells` runs the notebook that it is given and not the one in front, one cell after the other |
+| `config/jupyter_server_config.py`, `mcp_tools` | the agent's tools: jupyter-ai's, without `select_cell` and `execute_command`, which act on whatever is in front |
 
 ### The janitor
 
@@ -196,7 +186,7 @@ To make one:
 
 1. Write the version's entry in `CHANGELOG.md`, a line `## vX.Y.Z (date)` and what changed under it, and commit it on
    `main`. `release.sh` tags no new version without one.
-2. `make test test-agents`.
+2. `make test test-chat test-agents`.
 3. `./release.sh publish vX.Y.Z`. It shows what it will do and asks first.
 
 - **A release is made by its own version.** The workflow is started on the tag, so the workflow itself, its scripts, the
