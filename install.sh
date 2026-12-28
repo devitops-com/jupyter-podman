@@ -65,19 +65,21 @@ listen=127.0.0.1:8888
 token_file=$conf_dir/token
 tls=0
 mounts=()
+disks=()
 if [ -f "$conf" ]; then
-    while IFS='=' read -r k v; do
+    while read -r line; do                          # split at the first "=": a path can end in one
+        k=${line%%=*} v=${line#*=}
         case $k in
             work_dir) work_dir=$v ;; data_dir) data_dir=$v ;; home_dir) home_dir=$v ;;
             claude_config) claude_config=$v ;; listen) listen=$v ;; token_file) token_file=$v ;; tls) tls=$v ;;
             agent) agent=$v ;; model_server) model_server=$v ;; model_key_file) model_key_file=$v ;;
-            mount) mounts+=("$v") ;;
+            mount) mounts+=("$v") ;; disk) disks+=("$v") ;;
         esac
     done < "$conf"
 fi
 image_ref=$default_image
 cli_mounts=()
-cli_model_key=''
+cli_model_key='' cli_claude_config=''
 now=0
 check=''
 while [ $# -gt 0 ]; do
@@ -95,7 +97,7 @@ while [ $# -gt 0 ]; do
         --model-server) model_server=$2; model_key_file=; shift 2 ;;
         --model-key-file) cli_model_key=$2; shift 2 ;;
         --no-model-server) model_server=none; model_key_file=; shift ;;
-        --claude-config) claude_config=$2; shift 2 ;;
+        --claude-config) cli_claude_config=$2; shift 2 ;;
         --listen) listen=$2; shift 2 ;;
         --token-file) token_file=$2; shift 2 ;;
         --token) token_file=$conf_dir/token; shift ;;
@@ -110,7 +112,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#cli_mounts[@]} -eq 0 ] || mounts=("${cli_mounts[@]}")
-[ -z "$cli_model_key" ] || model_key_file=$cli_model_key
+# These two are saved as absolute paths, so they are looked at here.
+if [ -n "$cli_model_key" ]; then model_key_file=$(realpath -e "$cli_model_key") || die "--model-key-file: no such file"; fi
+if [ -n "$cli_claude_config" ]; then
+    [ -f "$cli_claude_config/settings.json" ] || die "--claude-config: there is no $cli_claude_config/settings.json"
+    claude_config=$(realpath -e "$cli_claude_config")
+fi
 
 # What the host has to have.
 command -v podman > /dev/null || die "podman is not installed ($docs/README.md#requirements)"
@@ -146,7 +153,14 @@ own_folder() {                                      # own_folder VARIABLE WHAT: 
     plain_path "$path" "$2 folder"
     printf -v "$1" %s "$path"
 }
-first_home=''; [ -d "$home_dir" ] || first_home=1
+# A folder of the last install on a disk or share that is not there now: it would be made anew, empty, under the mount
+# point, and used from then on.
+for disk in "${disks[@]}"; do
+    mountpoint -q "$disk" && continue
+    for m in "$work_dir" "$data_dir" "$home_dir" "${mounts[@]%%:*}"; do
+        case $m/ in "$disk"/*) die "$disk is not mounted, and $m is on it: mount it first, or name another folder" ;; esac
+    done
+done
 own_folder work_dir notebook
 own_folder data_dir data
 own_folder home_dir home
@@ -156,23 +170,23 @@ own_folder home_dir home
 address=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
 [ -n "$token_file" ] || [[ $address == 127.* ]] || die "--no-token is for this machine alone: --listen 127.0.0.1:$port"
 
-# Claude Code's state as the images before this one had it, in the checkout. Copied: the old folder stays as it is.
-if [ -n "$first_home" ] && [ -d "$here/claude-data/claude-home" ]; then
-    cp -a "$here/claude-data/claude-home" "$home_dir/.claude"
-    [ ! -f "$here/claude-data/claude.json" ] || cp -a "$here/claude-data/claude.json" "$home_dir/.claude.json"
-    echo "install.sh: copied Claude Code's state from $here/claude-data to $home_dir; the old folder is not used any more"
-fi
-
 # On a host with SELinux a container reads and writes only what is labelled for containers. podman labels a mount's
-# source itself when the mount asks for it (the z option), which takes one that is the user's own. Another one (a
-# read-only or shared file system, somebody else's folder) has to carry the label already.
+# source itself when the mount asks for it (the z option), which takes one that is the user's own. Another one (somebody
+# else's folder) has to carry the label already. Network file systems have no labels: there SELinux has a switch.
 label_option() {                                    # label_option PATH: ",z" or nothing
-    local home
+    local switch=''
     [ -n "$selinux" ] || return 0
+    case $(stat -f -c %T "$1") in
+        nfs*) switch=virt_use_nfs ;; cifs|smb*) switch=virt_use_samba ;; fuse*) switch=virt_use_fusefs ;;
+    esac
+    if [ -n "$switch" ]; then
+        [[ $(getsebool "$switch" 2> /dev/null) == *"--> on" ]] \
+            || die "SELinux: containers may not use the network file system that $1 is on. As root, once: setsebool -P $switch on"
+        return 0
+    fi
     if [ -O "$1" ] && { [ -f "$1" ] || [ -w "$1" ]; }; then
-        home=$(realpath -e "$HOME")
-        # a folder is labelled with all that is in it
-        case $home/ in "${1%/}"/*) die "SELinux: $1 is your home folder, or holds it, and would be labelled for containers with all that is in it" ;; esac
+        # A folder is labelled with all that is in it.
+        case $(realpath -e "$HOME")/ in "${1%/}"/*) die "SELinux: $1 is your home folder, or holds it, and would be labelled for containers with all that is in it" ;; esac
         printf ',z'
         return 0
     fi
@@ -191,14 +205,15 @@ volume() {                                          # volume SRC DST ro|rw
 # would be mounted in its place. Quadlet's RequiresMountsFor= does not help: a user's systemd knows a mount only once
 # it is there. So the service itself looks, and is tried again (Restart=on-failure) until it is.
 home_mount=$(stat -c %m "$HOME")
-waits=''
+waits='' disks=()
 wait_for() {                                        # wait_for SRC
     local point line
     point=$(stat -c %m "$1")
     [ "$point" != / ] && [ "$point" != "$home_mount" ] || return 0
+    mountpoint -q "$point" || return 0              # a subvolume of btrfs: another device for stat, but never mounted
     plain_path "$point" "mount point"
     line="ExecStartPre=$(command -v mountpoint) -q $point"$'\n'
-    [[ $waits == *"$line"* ]] || waits+=$line
+    [[ $waits == *"$line"* ]] || { waits+=$line; disks+=("$point"); }
 }
 for folder in "$work_dir:/work" "$data_dir:/data" "$home_dir:/home/jupyter"; do
     volume "${folder%:*}" "${folder##*:}" rw
@@ -227,39 +242,65 @@ for m in "${mounts[@]}"; do
     wait_for "$src"
     saved_mounts+=("$src:$dst:$mode")
 done
-# The model server. The container has a network of its own, where this machine is host.containers.internal and its own
-# addresses lead back into the container.
-mapfile -t host_names < <(hostname -I 2> /dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$')
-host_names+=("$(uname -n)" "$(uname -n).local")
+# The model server. The container has a network of its own, where this machine is host.docker.internal: podman knows it by
+# that name too, and a Basalt without a key answers to that one. This machine's name and main address lead back into the
+# container there; its other addresses do not, and stay as they are.
+main_address=$(ip -4 route get 192.0.2.1 2> /dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | sed -n 1p)
+[ -n "$main_address" ] || main_address=$(hostname -I 2> /dev/null | cut -d' ' -f1 || true)
+host_names=("$(uname -n)" "$(uname -n).local" ${main_address:+"$main_address"})
+inside=host.docker.internal
+this_machine() {                                    # this_machine NAME: does it lead to this machine only from outside?
+    local h
+    case ${1,,} in localhost|127.*|0.0.0.0|"[::1]"|"[::]") return 0 ;; esac
+    for h in "${host_names[@]}"; do [ "${h,,}" != "${1,,}" ] || return 0; done
+    return 1
+}
+loopback_only() {                                   # loopback_only PORT: something listens there, and only on the loopback
+    local listeners
+    listeners=$(ss -ltnH "sport = :$1" 2> /dev/null | awk '{print $4}')
+    [ -n "$listeners" ] && ! grep -qvE '^(127\.|\[::1\])' <<< "$listeners"
+}
 server_url='' server_key=$model_key_file
 case $model_server in
     none) ;;
     auto)                                           # what basalt-podman's install.sh saved
         basalt=${XDG_CONFIG_HOME:-$HOME/.config}/basalt-podman/install.conf
-        if [ -f "$basalt" ]; then
-            published=$(sed -n 's/^publish=//p' "$basalt")
-            if [[ $published == 127.* || $published == "[::1]"* ]]; then
+        published=''; [ ! -f "$basalt" ] || published=$(sed -n 's/^publish=//p' "$basalt")
+        if [[ $published =~ ^([0-9.]+|\[[0-9A-Fa-f:]+\]):([0-9]{1,5})$ ]]; then
+            host=${BASH_REMATCH[1]} server_port=${BASH_REMATCH[2]}
+            [ -n "$server_key" ] || server_key=$(sed -n 's/^api_key_file=//p' "$basalt")
+            if [[ $host == 127.* || $host == "[::1]" ]]; then
                 echo "install.sh: warning: Basalt listens on $published, where the container does not reach it: no model server for" \
-                     "the agents (install Basalt with --publish 0.0.0.0:${published##*:}, or name one with --model-server)" >&2
+                     "the agents (install Basalt with --publish 0.0.0.0:$server_port, or name one with --model-server)" >&2
+            elif [ -n "$server_key" ] && [ ! -r "$server_key" ]; then
+                echo "install.sh: warning: Basalt's settings ($basalt) name a key file that is not there, $server_key: no model" \
+                     "server for the agents (--model-server names one)" >&2
             else
-                server_url=http://host.containers.internal:${published##*:}
-                [ -n "$server_key" ] || server_key=$(sed -n 's/^api_key_file=//p' "$basalt")
+                ! this_machine "$host" || host=$inside
+                server_url=http://$host:$server_port
             fi
         fi ;;
     *)
-        [[ $model_server =~ ^(https?://)([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])((:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?)$ ]] \
+        [[ $model_server =~ ^(https?://)([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])((:([0-9]{1,5}))?(/[A-Za-z0-9._/-]*)?)$ ]] \
             || die "--model-server '$model_server': expected a URL such as http://192.0.2.1:8080"
-        server_url=$model_server
-        for h in localhost "${host_names[@]}"; do
-            [ "$h" != "${BASH_REMATCH[2]}" ] || server_url=${BASH_REMATCH[1]}host.containers.internal${BASH_REMATCH[3]}
-        done
-        [[ ${BASH_REMATCH[2]} != 127.* ]] || server_url=${BASH_REMATCH[1]}host.containers.internal${BASH_REMATCH[3]}
+        scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]} rest=${BASH_REMATCH[3]} server_port=${BASH_REMATCH[5]}
+        if this_machine "$host"; then
+            host=$inside
+            if [ -n "$server_port" ] && loopback_only "$server_port"; then
+                echo "install.sh: warning: the model server at $model_server listens on this machine's loopback only, where the" \
+                     "container does not reach it: have it listen on 0.0.0.0" >&2
+            fi
+        fi
+        server_url=$scheme$host$rest
         server_url=${server_url%/}; server_url=${server_url%/v1} ;;
 esac
 if [ -n "$server_url" ] && [ -n "$server_key" ]; then
-    server_key=$(realpath -e "$server_key") || die "the key file of the model server is missing"
+    [ -r "$server_key" ] || die "the key file of the model server is missing: $server_key"
+    server_key=$(realpath -e "$server_key")
     plain_path "$server_key" "--model-key-file"
     volume "$server_key" /run/secrets/model-key ro
+elif [ -n "$cli_model_key" ]; then
+    die "--model-key-file is of no use without a model server: --model-server URL"
 fi
 [[ $agent =~ ^[a-z][a-z0-9-]*$ ]] || die "--agent '$agent': the name of a program, such as opencode, pi or claude, or none"
 
@@ -291,8 +332,21 @@ fi
 podman image exists "$image_ref" || die "image $image_ref missing: podman pull it, or build it with ./build.sh in a checkout"
 image_id=$(podman image inspect "$image_ref" --format '{{.Id}}')
 
+# Claude Code's state as the images before this one had it, in the checkout. Copied, and given its name only when it is
+# complete: the old folder stays as it is, and a run that fails is made good by the next.
+old=$here/claude-data
+if [ -d "$old/claude-home" ] && [ ! -e "$home_dir/.claude" ]; then
+    rm -rf "$home_dir/.claude.copying"
+    cp -a "$old/claude-home" "$home_dir/.claude.copying"
+    if [ -f "$old/claude.json" ] && [ ! -e "$home_dir/.claude.json" ]; then cp -a "$old/claude.json" "$home_dir/.claude.json"; fi
+    mv "$home_dir/.claude.copying" "$home_dir/.claude"
+    echo "install.sh: copied Claude Code's state from $old to $home_dir; the old folder is not used any more"
+fi
+
 # Render into a temporary file beside the unit and move it into place only when complete.
-dest=$HOME/.config/containers/systemd
+# Quadlet looks where systemd's user instance has its configuration, which need not be this shell's.
+config_home=$(systemctl --user show-environment | sed -n 's/^XDG_CONFIG_HOME=//p')
+dest=${config_home:-$HOME/.config}/containers/systemd
 mkdir -p "$dest"
 tmp=$(mktemp "$dest/.$name.container.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
@@ -317,6 +371,7 @@ mkdir -p "$conf_dir"
     printf '%s=%s\n' work_dir "$work_dir" data_dir "$data_dir" home_dir "$home_dir" claude_config "$claude_config" \
         agent "$agent" model_server "$model_server" model_key_file "$model_key_file" listen "$listen" token_file "$token_file" tls "$tls"
     [ ${#saved_mounts[@]} -eq 0 ] || printf 'mount=%s\n' "${saved_mounts[@]}"
+    [ ${#disks[@]} -eq 0 ] || printf 'disk=%s\n' "${disks[@]}"
 } > "$conf"
 
 systemctl --user daemon-reload

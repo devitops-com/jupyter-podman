@@ -1,0 +1,225 @@
+# jupyter-podman: building, testing, releasing
+
+For whoever changes this repository. [README.md](README.md) is the user's side, [SECURITY.md](SECURITY.md) what is
+protected and how a release is verified. `make` lists every workflow as a command.
+
+## Layout
+
+| | |
+|---|---|
+| `image/Containerfile` | the image: [its stages](#the-image) |
+| `image/entrypoint.sh` | PID 1: the venv for notebooks, the agents, TLS, then JupyterLab until it is stopped |
+| `image/agents.sh` | gives each agent the notebook tools, the instructions and the model server; at every start, and after `install-agent` |
+| `image/install-agent.sh` | `install-agent` in the container: the commercial agents, by their vendors' installers |
+| `image/health.sh` | the unit's health checks |
+| `image/image-check.py` | the image checks itself at the end of the build |
+| `image/pi-acp/`, `image/notices.sh` | the adapter between JupyterLab's chat and Pi; the collector of npm packages' licences |
+| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`) |
+| `pyproject.toml`, `uv.lock` | the Python packages, each at one version, by its hash |
+| `janitor/`, `change_feed/`, `harness/` | this repository's own packages: [the janitor](#the-janitor), and [an experiment](#the-change-feed-and-the-repl) |
+| `patches/` | a fix for a bug of jupyter-server-documents that is not released yet |
+| `build.sh`, `install.sh`, `quadlet/` | build the image; write the systemd unit from the template |
+| `get.sh`, `release.sh`, `.github/` | the installer of a release; [releases](#releases) and CI |
+| `tests/` | [the tests](#tests) |
+
+## Build and install from the checkout
+
+```bash
+./build.sh            # localhost/jupyter-ai-runner:<git describe> and :latest
+make test             # does it work? About two minutes, no network, leaves an installation alone
+./install.sh --now    # write the systemd unit, start it, and wait until it is up
+```
+
+`install.sh` is the one that a release has too: `./install.sh --help` lists its options. In a checkout the three folders
+are `work/`, `data/` and `home/` beside it, which git ignores. The unit names the image by its ID, so a rebuild changes
+nothing until `install.sh` runs again.
+
+The first build takes some minutes, most of them for OpenCode's packages; later ones take what changed.
+
+## The image
+
+| Stage | What it makes |
+|---|---|
+| `pyvenv` | uv at one version by Astral's installer (astral.sh), the CPython 3.14 it manages, and `/opt/venv` from `uv.lock` |
+| `bun` | Bun, which both agents are compiled with; for the build only |
+| `opencode` | OpenCode, compiled from its source (below) |
+| `pi` | Pi's release program, and `pi-acp`, the adapter for JupyterLab's chat, as one file of JavaScript |
+| `toolbox` | bash, git, curl, jq, ripgrep and the usual tools, as files out of Debian's packages, with their package records and copyright files |
+| runtime | `gcr.io/distroless/cc-debian13`, plus the above |
+
+- **It has a shell, on purpose.** A JupyterLab terminal is one, the agents run their commands in one, and `!command` in a
+  notebook does. It has no system Python, package manager, compiler, Perl, Node.js, pip or setuid program.
+- **OpenCode is compiled here,** because its own release program has Anthropic's Agent SDK compiled into it (for running
+  Claude Code from within OpenCode), and that is not open source. The source has a stand-in for it, which the build puts
+  in its place. What this copy lacks: that one provider, and OpenCode's web interface. It is no build of the OpenCode
+  project, and the project has nothing to do with this one.
+- **`pi-acp` runs on the Bun inside Pi's program** (`BUN_BE_BUN=1`), so the image needs no other JavaScript runtime. The
+  test of the chat panel would show it if a later Pi came without.
+- **Nothing in it is writable** for the user it runs as, but for HOME, `/venv` and the mount points. `/venv` sees every
+  package of `/opt/venv` and takes new ones; it ends with the container, because the next image has another Python or
+  other packages.
+- **HOME is the user's folder** and outlives the container. `~/.local/bin` and `~/.opencode/bin` come first in PATH, so a
+  program that the user installs there goes before the image's: a newer OpenCode, for example
+  (`opencode upgrade --method curl`), which then also stays when a newer image has overtaken it.
+
+### How the agents get their configuration
+
+An agent's files in HOME are the user's. Where an agent reads a second configuration, `agents.sh` writes that one:
+
+| Agent | What this container adds | The user's own |
+|---|---|---|
+| OpenCode | `/tmp/agents/opencode.json` (`OPENCODE_CONFIG`) | `~/.config/opencode/opencode.json`; what it says of the same things wins |
+| Pi | an extension, `config/pi/`, linked into `~/.pi/agent/extensions` | everything else in `~/.pi/agent` |
+| Codex | `/tmp/agents/codex.toml` (`/etc/codex/config.toml`) | `~/.codex/config.toml` |
+| Copilot | entries in `mcp-config.json`, `config.json`, `permissions-config.json` | the rest of these files |
+| Claude Code | entries in `~/.claude.json` and `~/.claude/settings.json`; the instructions as `~/.claude/rules/jupyter.md` | the rest; `CLAUDE.md` |
+
+- **The notebook tools** come from the MCP server of `jupyter-server-mcp` on port 3001 of the container, which only the
+  container reaches. OpenCode talks to it over HTTP, because it waits two seconds for a server at its start, and the
+  proxy that the others use may take longer.
+- **The model server** is asked for its models at every start, and again before a terminal starts an agent (`GET
+  /v1/models`). When it does not answer, what it served last time counts. The chat panel's agents keep what there was at
+  the start: after a change of the model, restart the service. In the container this machine is `host.docker.internal`; `install.sh` puts that in place of the
+  machine's own name and address. (Podman's own name for it is `host.containers.internal`, but a Basalt without an API
+  key answers only to names it knows.)
+- **The chat panel** finds an agent by its program. `builtin_mcp_servers` is empty, or each agent would get the notebook
+  tools twice.
+
+## Tests
+
+| | |
+|---|---|
+| `tests/image.sh` | the running image: the user, notebooks, both agents from a prompt to a notebook, the chat panel, the commercial agents' configuration, the token, the stop. `model_stub.py` stands in for the model, so it needs no network and always goes the same way |
+| `tests/unit.sh` | `install.sh` with its options, and the service that Quadlet makes of its unit, under this user's systemd by another name |
+| `tests/release.sh` | the files of a release: `get.sh` installs from them, and refuses what is not theirs |
+| `tests/agents.sh` | `install-agent` with the vendors' real installers, an older version first, and each agent's own update. Large downloads; run it before a release |
+| `tests/browser/` | JupyterLab in a headless Chromium, below |
+| `tests/test_feed_latency.py`, `tests/test_harness_connect.py` | for [the experiment](#the-change-feed-and-the-repl) |
+
+On GitHub, `test.yml` builds the image and runs the first three for every pull request and every push to `main`.
+
+### Browser tests
+
+`tests/browser/run.sh [URL]` runs against a JupyterLab that is up (default `http://localhost:8888`, with `install.sh`'s
+token): **S1** load, **S2** run a cell, **S3** restart the kernel, **S4** the output lands in the file, **S5** the
+janitor. They make a scratch notebook of their own. Do not run them while your own notebooks are open side by side.
+
+They need work: S3 fails about one time in five, because the status of the kernel stays on "Starting" after a restart
+through the REST API (a fault of jupyter-server-documents, not of this image), and some of them can pass although
+nothing ran. They are no gate for a release. Each run leaves the console's messages and screenshots in
+`tests/browser/artifacts/`.
+
+For whoever writes more of them: tabs in the background stay in the page, and sessions that are left over come back as
+extra tabs on every load. So a bare `.jp-Cell` finds hidden cells: limit it with `>> visible=true`, and bring the scratch
+notebook to the front first (`ensureScratchActive`).
+
+## Things worth knowing
+
+- **Live documents need a secure context.** Running a cell calls `crypto.randomUUID()`, which a browser has on
+  `localhost` and over https only. On `http://<address>:8888` Shift+Enter throws, and nothing reaches the kernel.
+- **A notebook's live document is never freed** (`auto_free_interval`). jupyter-server-documents 0.3.3 frees it a few
+  minutes after its last tab is closed, and with it the connection to the kernel: opened again, the notebook refuses
+  every run.
+- **`run_all_cells` and `execute_command`** go through the browser, and run in every open tab. `run_cell` runs on the
+  server and needs none.
+- **An agent sees the researcher's edits when it reads the notebook again.** `config/AGENTS.md` tells it to do that
+  before it edits or runs.
+- **The Launcher's Terminal button is the button for the agent,** because JupyterLab has no way to add an entry to the
+  Launcher from a server's configuration.
+- **Claude Code's status line:** `install.sh` mounts `~/git/claude-statusline` and `~/git/bash-git-prompt` read-only
+  where they exist, and `agents.sh` sets up the status line and the worktrees plugin from them.
+
+### The janitor
+
+jupyter-server-documents has no way to manage its live documents over REST, so one that is stuck used to cost a restart,
+and every kernel with it. `janitor/` adds what is missing:
+
+| Route | |
+|---|---|
+| `GET /api/janitor/` | list the documents (id, path) |
+| `POST /api/janitor/rooms/<id>/free` | save and close one; open tabs connect to a new one, which gets its kernel back. 409: it cannot be saved, and is kept |
+| `POST /api/janitor/rooms/free-all` | all of them |
+
+Each asks for JupyterLab's login. With the token, from the host:
+
+```bash
+curl -X POST -H "Authorization: token $(cat ~/.config/jupyter-ai-runner/token)" http://localhost:8888/api/janitor/rooms/free-all
+```
+
+### The change feed and the REPL
+
+An experiment from before the agents ran in terminals: `change_feed/` tells of every edit of a notebook over a Unix
+socket, within milliseconds, and `harness/` is a prompt on Anthropic's Agent SDK that passes these edits on to the agent
+as they happen, which no interactive session can. The SDK and Claude Code are not in the image:
+
+```bash
+install-agent claude
+uv pip install --no-binary claude-agent-sdk claude-agent-sdk
+python -m jupyter_ai_runner.harness
+```
+
+Known faults: Ctrl-C does not interrupt the agent, and the agent's own edits are reported to it as the researcher's.
+
+## Releases
+
+A release is a version vX.Y.Z: a git tag of this repository, raised by hand, with an entry in
+[CHANGELOG.md](CHANGELOG.md).
+
+```bash
+./release.sh dry-run              # GitHub's build, tests and scans of main as pushed (--branch NAME); publishes nothing
+./release.sh publish v0.2.0       # tag main's HEAD, and release it (--install: then install it here)
+./release.sh install latest       # or vX.Y.Z: verify the attestations, then run that release's get.sh
+```
+
+To make one:
+
+1. Write the version's entry in `CHANGELOG.md`, a line `## vX.Y.Z (date)` and what changed under it, and commit it on
+   `main`. `release.sh` tags no new version without one.
+2. `make test test-agents`.
+3. `./release.sh publish vX.Y.Z`. It shows what it will do and asks first.
+
+- **A release is made by its own version.** The workflow is started on the tag, so the workflow itself, its scripts, the
+  build and the attached files are all of that commit. What `main` holds since changes no release. On a branch the
+  workflow does a dry run and refuses anything else.
+- **`main` is pushed last,** once the release is out, so that the README on GitHub never describes a version that cannot
+  be installed yet. GitHub starts a workflow by hand only when it is on `main`, so **the first release** needs `main`
+  pushed before it, and afterwards the package `jupyter-ai-runner` made public in its settings on GitHub.
+- **Order:** build, tests, scan, SBOM, Debian's sources; then the push of `:vX.Y.Z`, the attestations, the release, and
+  `:latest` last. A run that fails before the release leaves none; the same `publish` tries again, as tagged. A fault in
+  the code itself takes a new version: hence the dry run.
+- **`:latest`,** GitHub's mark and the image's tag, goes to the highest version only.
+- **Findings of the scan do not stop a release.** The fixable ones are in its notes, all of them in the Security tab.
+
+### The files of a release
+
+An installation runs the files attached to its release, and takes nothing from the repository, neither from `main` nor
+from a tag. `.github/scripts/release-assets.sh` makes them:
+
+| File | |
+|---|---|
+| `get.sh` | the installer, for this release alone. The tag, the image's digest and the SHA-256 of `install.tar.gz` are written into the lines that the copy in the repository leaves empty |
+| `install.tar.gz` | `install.sh` and the unit template. This `install.sh` runs the release's image, and has its folders in `~/jupyter-ai-runner` |
+| `image.txt` | the image by digest, for the daily scan |
+| `sbom.spdx.json` | the packages in the image (Syft) |
+| `debian-sources.tar` | [the source of the Debian packages](SECURITY.md#licences) (`.github/scripts/debian-sources.sh`) |
+
+### When is it time for a release?
+
+A published image never changes: Debian's fixes reach users only with a new version. The daily scan (`code-scan.yml`)
+looks at the newest release's image, and its last job fails when that image has a HIGH or CRITICAL finding for which
+there is a fix. GitHub reports that to the maintainer. A release for it is a patch version whose entry says so.
+
+## Updates
+
+| What | How |
+|---|---|
+| GitHub Actions, Python packages (`uv.lock`) | Dependabot proposes them weekly, a week after their release; `test.yml` builds and tests each proposal. By hand: `uv lock --upgrade-package <name>` |
+| uv, CPython, Bun, OpenCode, Pi (`image/Containerfile`), `pi-acp` (`image/pi-acp/`), the scanners (`.github/workflows/`) | by hand; `make pins` compares them with their projects' newest releases. Each needs its new SHA-256 |
+| Debian, distroless | the newest at each release (`PULL=newer`) |
+
+- **OpenCode:** the SHA-256 is that of the source archive. Bun has to be the version that its `package.json` names
+  (`packageManager`). The build stops when the source no longer has the stand-in for the Agent SDK, and the self-check
+  when the SDK is found in the program all the same.
+- **Pi:** the SHA-256s of the two archives and of the install lock are in the release's `SHA256SUMS`.
+- **`pi-acp`:** change `package.json`, then in `image/pi-acp/` run Bun's `bun install --lockfile-only`.
+- **A Python package:** `uv lock` changes `uv.lock`; `patches/` stops the build when the code it fixes has changed.

@@ -1,0 +1,207 @@
+# Code scanning: daily, on every push to main and on pull requests. Every result goes to the repository's Security tab
+# (code scanning alerts) as SARIF; the jobs themselves only fail when a scanner cannot run, but for the last one.
+#
+#   CodeQL     the workflows (actions), the Python packages and scripts, and the browser tests, security-extended queries
+#   zizmor     GitHub Actions security audit of the workflows
+#   Hadolint   the image's Containerfile
+#   ShellCheck every shell script
+#   Trivy      misconfigurations and secrets in the repository; on the daily run also the newest release's image
+#   Fixes      fails on the daily run when that image has serious findings that a new release would mend. A published image
+#              never changes, and nothing else says that it is time for a new one: GitHub reports the failure to the
+#              maintainer
+name: Code scanning
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * *"          # daily, 03:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+# Per event: a push to main must not cancel the daily scheduled run (the image scan runs only then).
+concurrency:
+  group: code-scan-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Scanner images, pinned by digest (the tag is for people).
+  HADOLINT_IMAGE: docker.io/hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  zizmor:
+    name: zizmor (workflows)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: true
+
+  lint:
+    name: Hadolint and ShellCheck
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hadolint (image/Containerfile)
+        run: |
+          podman run --rm -v "$PWD:/repo:ro" -w /repo "$HADOLINT_IMAGE" hadolint --no-fail --format sarif image/Containerfile > hadolint.sarif
+          jq -r '"hadolint: \(.runs[0].results | length) finding(s)"' hadolint.sarif
+      - name: ShellCheck (every script)
+        run: |
+          mapfile -t scripts < <(git ls-files '*.sh')
+          version=$(shellcheck --version | sed -n 's/^version: //p')
+          # 0: clean, 1: findings; anything else is ShellCheck failing
+          shellcheck --format=json1 --external-sources "${scripts[@]}" > shellcheck.json || [ $? = 1 ]
+          jq --arg version "$version" -f .github/scripts/shellcheck-sarif.jq shellcheck.json > shellcheck.sarif
+          jq -r '"shellcheck: \(.runs[0].results | length) finding(s)"' shellcheck.sarif
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: hadolint.sarif
+          category: hadolint
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: shellcheck.sarif
+          category: shellcheck
+
+  trivy-repo:
+    name: Trivy (misconfigurations, secrets)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan
+        run: |
+          podman run --rm -v "$PWD:/src:ro" -v "$PWD:/out" "$TRIVY_IMAGE" fs --scanners misconfig,secret \
+            --ignorefile /src/.trivyignore --format sarif --output /out/trivy-repo.sarif /src
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-repo.sarif
+          category: trivy-repo
+
+  trivy-image:
+    name: Trivy (the newest release's image)
+    # The daily run (and a manual one) re-scans the image that the newest release names in image.txt, by digest, against
+    # today's vulnerability data.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    outputs:
+      release: ${{ steps.image.outputs.release }}
+      serious: ${{ steps.scan.outputs.serious }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the newest release's image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName,isLatest \
+                --jq '.[] | select(.isLatest) | .tagName')
+          if [ -z "$tag" ]; then
+            echo "::notice::no release yet; nothing to scan"
+            exit 0
+          fi
+          ref=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern image.txt --output -)
+          [[ $ref =~ ^ghcr\.io/[a-z0-9._-]+/jupyter-ai-runner@sha256:[0-9a-f]{64}$ ]] || { echo "::error::$tag names '$ref'"; exit 1; }
+          { echo "ref=$ref"; echo "release=$tag"; } >> "$GITHUB_OUTPUT"
+          echo "$tag: $ref"
+      - name: Trivy image scan
+        id: scan
+        if: steps.image.outputs.ref != ''
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+          RELEASE: ${{ steps.image.outputs.release }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          podman run --rm -v "$PWD:/out" -e TRIVY_USERNAME -e TRIVY_PASSWORD "$TRIVY_IMAGE" image \
+            --scanners vuln --format json --output /out/trivy-image.json "$IMAGE_REF"
+          podman run --rm -v "$PWD:/out" "$TRIVY_IMAGE" convert --format sarif --output /out/trivy-image.sarif /out/trivy-image.json
+          {
+            echo "### The image of $RELEASE"; jq -r -f .github/scripts/fixable-findings.jq trivy-image.json
+            echo; echo "### Pins that are raised by hand"; .github/scripts/pins.sh
+          } >> "$GITHUB_STEP_SUMMARY"
+          serious=$(jq '[.Results[]? | .Vulnerabilities[]? | select((.FixedVersion // "") != ""
+              and (.Severity == "HIGH" or .Severity == "CRITICAL")) | .VulnerabilityID] | unique | length' trivy-image.json)
+          echo "serious=$serious" >> "$GITHUB_OUTPUT"
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: steps.image.outputs.ref != ''
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+  fixes:
+    name: Fixes that a new release would bring
+    needs: trivy-image
+    if: needs.trivy-image.outputs.serious != '' && needs.trivy-image.outputs.serious != '0'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Say so, by failing
+        env:
+          RELEASE: ${{ needs.trivy-image.outputs.release }}
+          SERIOUS: ${{ needs.trivy-image.outputs.serious }}
+        run: |
+          echo "::error::the image of $RELEASE has $SERIOUS HIGH or CRITICAL finding(s) with a fix: it is time for a new release (this run's summary lists them)"
+          exit 1

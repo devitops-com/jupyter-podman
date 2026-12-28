@@ -57,3 +57,4 @@ esac
 echo "installed: $("$name" --version 2> /dev/null | sed -n 1p)"
 echo "  start   $next"
 echo "  update  $name update"
+[ "$name" != copilot ] || echo "  chat    the chat panel offers it once you send /refresh-personas there"

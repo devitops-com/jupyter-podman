@@ -35,8 +35,13 @@ COMMERCIAL_TERMS = re.compile(r"commercial terms of service|anthropic\.com/legal
                               r"|^License(-Expression)?: .*(proprietary|UNLICENSED|SEE LICEN[CS]E)", re.IGNORECASE | re.MULTILINE)
 COMMERCIAL_BYTES = {b"CLAUDE_AGENT_SDK_VERSION": "Anthropic's Agent SDK", b"Anthropic PBC. All rights reserved": "Anthropic's code",
                     b"@github/copilot-linux": "GitHub Copilot CLI"}
-LICENSES = ("bun/LICENSE.md cpython/LICENSE.cpython.txt opencode/LICENSE opencode/THIRD-PARTY.txt pi/LICENSE pi/THIRD-PARTY.txt "
+LICENSES = ("README.md bun/LICENSE.md cpython/LICENSE.cpython.txt jupyter-podman/LICENSE opencode/LICENSE opencode/THIRD-PARTY.txt "
+            "opencode/opentui/FFMPEG-SOURCE.md opencode/opentui/LICENSE-FFMPEG pi/LICENSE pi/THIRD-PARTY.txt "
             "pi-acp/THIRD-PARTY.txt uv/LICENSE-MIT").split()
+# Python packages that come without their licence's text, and where it is (image/LICENSES.md).
+LICENSED_ELSEWHERE = {"fastmcp-slim": "/usr/share/common-licenses/Apache-2.0"}
+LICENSED_ELSEWHERE |= dict.fromkeys(("jupyter-ai-runner", "jupyter-change-feed", "jupyter-janitor"),
+                                    "/usr/share/licenses/jupyter-podman/LICENSE")
 
 problems = []
 
@@ -47,8 +52,8 @@ def is_elf(path):
 
 
 def unresolved(path):
-    out = subprocess.run([loader, "--list", path], capture_output=True, text=True).stdout
-    return [f"{path}: {line.strip()}" for line in out.splitlines() if "not found" in line]
+    run = subprocess.run([loader, "--list", path], capture_output=True, text=True)
+    return [] if run.returncode == 0 else [f"{path}: {(run.stderr or run.stdout).strip()}"]
 
 
 def starts(tool):
@@ -78,6 +83,9 @@ linked = [p for p in glob.glob("/usr/bin/*") + glob.glob("/usr/local/bin/*") + g
           if os.path.isfile(p) and is_elf(p)]
 linked += ["/opt/pi/pi"]
 linked += [p for p in glob.glob(f"{SITE}/**/*.so*", recursive=True) if os.path.isfile(p) and is_elf(p)]
+# That this check can fail: Pi's clipboard module for X11, whose library is not here, on purpose.
+if not unresolved(glob.glob("/opt/pi/native/linux/prebuilds/*/linux-platform-x11.node")[0]):
+    problems.append("the check of the libraries finds nothing wrong where something is")
 with ThreadPoolExecutor() as pool:
     for found in pool.map(unresolved, linked):
         problems += found
@@ -94,6 +102,9 @@ for dist in importlib.metadata.distributions(path=[SITE]):
     name = re.sub(r"[-_.]+", "-", dist.name).lower()
     if COMMERCIAL_PACKAGES.match(name) or COMMERCIAL_TERMS.search(dist.read_text("METADATA") or ""):
         problems.append(f"a package under commercial terms: {name} {dist.version}")
+    texts = [f for f in dist.files or [] if re.search(r"licen[cs]e|copying|notice", str(f), re.IGNORECASE) and f.suffix not in (".py", ".pyc")]
+    if not any(os.path.isfile(dist.locate_file(f)) for f in texts) and not os.path.isfile(LICENSED_ELSEWHERE.get(name, "")):
+        problems.append(f"a package without its licence: {name} {dist.version}")
 image_files = [os.path.join(folder, name) for root in ("/opt", "/usr") for folder, _, names in os.walk(root) for name in names]
 with ThreadPoolExecutor() as pool:
     for found in pool.map(commercial_code, image_files):
@@ -117,11 +128,14 @@ if sys.version_info[:2] != (3, 14) or not os.path.realpath(sys.executable).start
 problems += [f"a system Python: {p}" for p in glob.glob("/usr/bin/python*") + glob.glob("/usr/lib/python3*")
              + glob.glob("/usr/local/bin/python*")]
 
-for folder, _, files in os.walk("/usr"):
-    for name in files:
-        mode = os.lstat(os.path.join(folder, name)).st_mode
-        if stat.S_ISREG(mode) and mode & (stat.S_ISUID | stat.S_ISGID):
-            problems.append(f"setuid or setgid: {folder}/{name}")
+for path in image_files:
+    mode = os.lstat(path).st_mode
+    if stat.S_ISREG(mode) and mode & (stat.S_ISUID | stat.S_ISGID):
+        problems.append(f"setuid or setgid: {path}")
+    if not stat.S_ISLNK(mode) and mode & (stat.S_IWGRP | stat.S_IWOTH):
+        problems.append(f"writable for others than its owner: {path}")
+    if not stat.S_ISLNK(mode) and not os.access(path, os.R_OK):
+        problems.append(f"not readable for uid {os.getuid()}: {path}")
 
 for path in ("/usr/bin", "/opt/venv/bin", "/opt/config", SITE):
     if os.access(path, os.W_OK):

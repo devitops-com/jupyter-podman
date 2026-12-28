@@ -1,0 +1,46 @@
+# Build the image and test it, for every pull request and every push to main that changes what is in it: Dependabot's
+# updates of the Python packages above all. Publishes nothing. The release workflow does the same again for a release.
+name: Test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["*.md"]
+  pull_request:
+    branches: [main]
+    paths-ignore: ["*.md"]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: The image and its systemd service
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: .github/scripts/runner.sh
+      - name: Build with build.sh
+        run: PULL=newer ./build.sh
+      - name: tests/image.sh
+        run: tests/image.sh
+      - name: tests/unit.sh
+        if: success() || failure()
+        run: tests/unit.sh
+      - name: tests/release.sh
+        if: success() || failure()
+        run: tests/release.sh

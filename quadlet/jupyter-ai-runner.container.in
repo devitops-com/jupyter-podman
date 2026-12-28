@@ -20,7 +20,7 @@ HostName=jupyter-ai-runner
 PublishPort=@LISTEN@:8888
 # The agent that a terminal starts, and the model server for those of the image (image/agents.sh).
 Environment=AGENT=@AGENT@ @MODEL_SERVER@ @TLS@
-# Where Claude Code's settings name this host, the container takes host.containers.internal (image/agents.sh).
+# Where Claude Code's settings name this host, the container takes host.docker.internal (image/agents.sh).
 Environment=HOST_ADDRESSES=@HOST_ADDRESSES@
 # The host user's id inside (the image's default user is nobody), so the files in the mounts stay the user's own.
 UserNS=keep-id

@@ -1,9 +1,10 @@
 """chat.py PERSONA TEXT EXPECTED: send TEXT to an agent in JupyterLab's chat panel, as the panel does (a message in the
-chat's live document), and wait until its answer contains EXPECTED. PERSONA: a class such as OpenCodeAcpPersona. Runs in
-the container, against its own server without a token."""
+chat's live document), and wait until its answer contains EXPECTED. PERSONA: a class such as OpenCodeAcpPersona, or default: the one
+that the page names, which the panel's picker takes. Runs in the container, against its own server without a token."""
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -23,6 +24,9 @@ path = f"chat-{uuid.uuid4().hex[:8]}.chat"
 
 with urllib.request.urlopen(f"http://{SERVER}/lab") as page:
     cookies = SimpleCookie("; ".join(page.headers.get_all("Set-Cookie")))
+    settings = re.search(r'<script id="jupyter-config-data"[^>]*>(.*?)</script>', page.read().decode(), re.DOTALL)
+if persona == "default":
+    target = json.loads(settings[1])["jupyter_ai_default_persona"]
 headers = {"Cookie": f"_xsrf={cookies['_xsrf'].value}", "X-XSRFToken": cookies["_xsrf"].value}
 
 

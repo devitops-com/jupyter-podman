@@ -5,8 +5,8 @@ notebook-change event well inside the 10 ms budget, with no polling loop.
 Runs headlessly inside the container (mocks the JSD YRoom interface, so no
 browser is required).
 
-Usage (inside the container):
-    python /opt/tests/test_feed_latency.py
+Usage, with the service running:
+    podman exec -i jupyter-ai-runner python - < tests/test_feed_latency.py
 """
 from __future__ import annotations
 

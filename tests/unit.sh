@@ -14,6 +14,7 @@ work=$(mktemp -d)
 disk=$XDG_RUNTIME_DIR/$service                      # a folder on a mount of its own: this user's runtime folder
 cleanup() {
     systemctl --user stop "$service" 2> /dev/null || true
+    podman rm -f -t 0 "$service-loopback" > /dev/null 2>&1 || true
     rm -f "$units/$service.service"
     systemctl --user daemon-reload
     systemctl --user reset-failed "$service" 2> /dev/null || true
@@ -66,30 +67,45 @@ serves() {  # serves URL ARGUMENTS...: with these, the unit has this MODEL_SERVE
 }
 echo 'not-a-key' > "$work/key"
 check "a model server elsewhere"          serves http://192.0.2.1:8080 --model-server http://192.0.2.1:8080/v1/
-check "one on this machine"               serves http://host.containers.internal:8080 --model-server "http://$(uname -n):8080" --model-key-file "$work/key"
-check "its key is mounted"                grep -qx "Volume=$work/key:/run/secrets/model-key:ro" "$unit"
+check "one on this machine"               serves http://host.docker.internal:8080 --model-server "http://$(uname -n):8080" --model-key-file "$work/key"
+check "its key is mounted"                grep -qxE "Volume=$work/key:/run/secrets/model-key:ro(,z)?" "$unit"
 check "a second run keeps both"           bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
-    serves http://host.containers.internal:8080 && grep -qx 'Volume=$work/key:/run/secrets/model-key:ro' '$unit'"
+    serves http://host.docker.internal:8080 && grep -qxE 'Volume=$work/key:/run/secrets/model-key:ro(,z)?' '$unit'"
 check "none"                              bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
     serves '' --no-model-server && ! grep -q model-key '$unit'"
 mkdir -p "$work/home/.config/basalt-podman"
 printf 'publish=0.0.0.0:8099\napi_key_file=%s\n' "$work/key" > "$work/home/.config/basalt-podman/install.conf"
 check "the Basalt of this machine is found" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
-    serves http://host.containers.internal:8099 --model-server auto && grep -qx 'Volume=$work/key:/run/secrets/model-key:ro' '$unit'"
+    serves http://host.docker.internal:8099 --model-server auto && grep -qxE 'Volume=$work/key:/run/secrets/model-key:ro(,z)?' '$unit'"
 printf 'publish=127.0.0.1:8099\n' > "$work/home/.config/basalt-podman/install.conf"
 check "but not one that the container cannot reach" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
-    serves '' | grep . && install 2>&1 | grep -q 'does not reach it'"
+    serves '' && install 2>&1 | grep -q 'does not reach it'"
+printf 'publish=0.0.0.0:8099\napi_key_file=/gone/key\n' > "$work/home/.config/basalt-podman/install.conf"
+check "nor one whose key is gone: a warning, and an installation" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    serves '' && install 2>&1 | grep -q '/gone/key'"
 rm -r "$work/home/.config/basalt-podman"
 check "--agent"                           bash -c "$(declare -f install); work='$work' repo='$repo' image='$image' install --agent pi && grep -q 'AGENT=pi ' '$unit'"
+check "refuses a key without a model server" refused install --no-model-server --model-key-file "$work/key"
+check "refuses a Claude Code folder without settings" refused install --claude-config "$work/bin"
+check "a key file is saved with its whole path" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    cd '$work' && install --model-server http://192.0.2.1:8080 --model-key-file key && cd / && serves http://192.0.2.1:8080 \
+    && grep -qxE 'Volume=$work/key:/run/secrets/model-key:ro(,z)?' '$unit' && install --no-model-server"
+check "a folder whose name ends in = is the same one the second time" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
+    install --work-dir '$work/x=' && install && grep -qE '^Volume=$work/x=:/work:rw' '$unit' && [ ! -e '$work/x' ] && install --work-dir '$work/w'"
+check "a disk that is not mounted now stops it" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
+    sed 's#^disk=.*#disk=$work/disk#; s#^work_dir=.*#work_dir=$work/disk/notebooks#' '$conf' > '$work/conf'; cp '$conf' '$work/conf.good'; cp '$work/conf' '$conf'
+    ! install && [ ! -e '$work/disk' ]; r=\$?; cp '$work/conf.good' '$conf'; exit \$r"
 check "refuses an agent that is no name"  refused install --agent 'pi; true'
 check "--check installs nothing"          bash -c "rm '$unit'; $(declare -f install); work='$work' repo='$repo' image='$image' install --check && [ ! -e '$unit' ]; r=\$?
     work='$work' repo='$repo' image='$image' install > /dev/null; exit \$r"
 # Claude Code's state as an older version of this repository had it, beside install.sh
 mkdir -p "$work/checkout"/{quadlet,claude-data/claude-home}; cp "$repo/install.sh" "$work/checkout/"; cp "$repo"/quadlet/* "$work/checkout/quadlet/"
 echo session > "$work/checkout/claude-data/claude-home/history.jsonl"; echo '{}' > "$work/checkout/claude-data/claude.json"
-check "an older version's Claude Code state is copied, once" bash -c "$(declare -f install); work='$work' repo='$work/checkout' image='$image'
+check "an older version's Claude Code state is copied, once, also after a run that failed" bash -c "set -e; $(declare -f install); work='$work' repo='$work/checkout' image='$image'
+    ! install --home-dir '$work/checkout/home' --listen 0.0.0.0
     install --home-dir '$work/checkout/home' && [ -s '$work/checkout/home/.claude/history.jsonl' ] \
     && [ -e '$work/checkout/home/.claude.json' ] && [ -s '$work/checkout/claude-data/claude-home/history.jsonl' ]
+    [ ! -e '$work/checkout/home/.claude.copying' ]
     echo newer > '$work/checkout/home/.claude/history.jsonl'; install && grep -qx newer '$work/checkout/home/.claude/history.jsonl'"
 check "back to the first options"         install --home-dir "$work/h" --agent opencode
 [ -f "$unit" ] || { echo "tests/unit.sh: no unit, nothing more to test" >&2; exit 1; }
@@ -123,7 +139,18 @@ check "the container is healthy" bash -c "[ \"\$(podman inspect -f '{{.State.Hea
 url=http://$(podman port "$service" 8888)
 check "from the host: asks for the token" bash -c "[ \"\$(curl -s -m 5 -o /dev/null -w '%{http_code}' $url/api/contents)\" = 403 ]"
 check "from the host: takes the token of the file" bash -c "curl -fsS -m 5 -o /dev/null -H \"Authorization: token \$(cat '$work/home/.config/jupyter-ai-runner/token')\" $url/api/contents"
-check "the host's desktop and loopback are out of reach" bash -c "! podman exec $service grep -q '@/tmp/.X11-unix' /proc/net/unix && [ \"\$(podman inspect -f '{{.HostConfig.NetworkMode}}' $service)\" != host ]"
+check "the host's desktop is out of reach" bash -c "! podman exec $service grep -q '@/tmp/.X11-unix' /proc/net/unix && [ \"\$(podman inspect -f '{{.HostConfig.NetworkMode}}' $service)\" != host ]"
+# Something that listens on the host's loopback, as a model server or a database may: tried under every name and address
+# by which the container could reach this machine.
+port=$((20000 + RANDOM % 10000))
+podman run -d --rm --name "$service-loopback" --network=host --entrypoint /opt/venv/bin/python "$image" -m http.server -b 127.0.0.1 "$port" > /dev/null
+check "and so is what listens on its loopback" bash -c "
+    for _ in {1..40}; do curl -fs -m 2 -o /dev/null http://127.0.0.1:$port && break; sleep 0.25; done
+    curl -fsS -m 5 -o /dev/null http://127.0.0.1:$port && podman exec $service bash -c '
+        for name in localhost host.containers.internal host.docker.internal \$(cut -f1 /etc/hosts | sort -u) 169.254.1.{1..9}; do
+            ! curl -s -m 2 -o /dev/null http://\$name:$port || { echo \"reached as \$name\"; exit 1; }
+        done'"
+podman rm -f -t 0 "$service-loopback" > /dev/null
 check "no capability, none to gain" bash -c "podman exec $service grep -q 'CapEff:.0000000000000000' /proc/self/status \
     && podman exec $service grep -q 'NoNewPrivs:.1' /proc/self/status"
 check "the host's Claude settings are there, read-only, and nothing else of that folder" bash -c "

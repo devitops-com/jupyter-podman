@@ -1,0 +1,24 @@
+# Keeps the SHA-pinned GitHub Actions current (the version comment beside each pin is updated with it), and the Python
+# packages of the image in uv.lock. Each pull request builds the image and tests it (test.yml). The other pins, in
+# image/Containerfile and the workflows' env, are raised by hand: .github/scripts/pins.sh compares them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A new release waits a week before Dependabot proposes it, so a compromised release has time to be caught.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]

@@ -1,0 +1,314 @@
+# Release vX.Y.Z, a git tag of this repository: the image built on GitHub's runners by build.sh, checked and tested there
+# (tests/image.sh, tests/unit.sh), scanned (Trivy), described (SPDX SBOM, Syft), pushed to
+# ghcr.io/<owner>/jupyter-ai-runner:vX.Y.Z, attested (SLSA build provenance and the SBOM; Sigstore-signed, in the
+# public-good Rekor transparency log for a public repository, stored beside the image), released on GitHub with all that
+# an installation runs (get.sh, install.tar.gz, image.txt: .github/scripts/release-assets.sh) and with the source of the
+# Debian packages in the image, and :latest moved last.
+#
+# A release is made from the tag of its version and from nothing else: this file, the scripts it calls, what it builds and
+# what it attaches are all as vX.Y.Z has them, whatever main holds since. So the workflow is started on that tag:
+#
+#   on a tag vX.Y.Z   (./release.sh publish; a new version: it creates and pushes the tag first): the release
+#   on a branch       (./release.sh dry-run): a dry run only, which does all of the above up to the push, on the branch as
+#                     it is, and publishes nothing
+#
+# A run that fails before the release leaves no release (at most an image on ghcr.io that no release names, and that a new
+# run overwrites; the tag stays, as it should: ./release.sh publish of the same version tries again). One that fails
+# moving :latest leaves a complete release with :latest still on the previous one, and no later run retries that: move it
+# by hand with
+#   skopeo copy --preserve-digests docker://ghcr.io/<owner>/jupyter-ai-runner@<digest> docker://ghcr.io/<owner>/jupyter-ai-runner:latest
+# (the digest is the release's image.txt; needs a podman login to ghcr.io with write:packages). Verify an image with
+#   gh attestation verify oci://ghcr.io/<owner>/jupyter-ai-runner@<digest> --repo <owner>/<repository>
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, test and scan only, publish nothing (all that a branch can do)"
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+# bash -eo pipefail: a failing command anywhere in a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
+# One release at a time: two would otherwise race for :latest and the tag checks.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # Fully qualified bases (podman pulls them; a short name would need short-name resolution on the runner).
+  DEBIAN_IMAGE: docker.io/library/debian:trixie-slim
+  DISTROLESS_IMAGE: gcr.io/distroless/cc-debian13:latest
+  # Tool images, pinned by digest (the tag is for people).
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  SYFT_IMAGE: docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+
+jobs:
+  plan:
+    name: What to release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      latest: ${{ steps.plan.outputs.latest }}
+      version: ${{ steps.plan.outputs.version }}
+      main_commit: ${{ steps.plan.outputs.main_commit }}
+    steps:
+      - name: The version, and whether it is the newest
+        id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref') \
+              || fail "cannot list this repository's tags"
+          newest=$(cut -d/ -f3 <<< "$refs" | grep -E "$semver" | sort -V | tail -1 || true)
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name') || fail "cannot list the releases"
+          version='' latest=false
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            version=${GITHUB_REF#refs/tags/}
+            [[ $version =~ $semver ]] || fail "the tag $version is not a version vX.Y.Z"
+            if [ "$DRY_RUN" != true ] && grep -qxF "$version" <<< "$released"; then fail "$version is released already"; fi
+            # :latest and GitHub's "Latest" go to the newest version only.
+            if [ "$version" = "$newest" ]; then latest=true; fi
+          else
+            [ "$DRY_RUN" = true ] || fail "a release is made from the tag of its version (./release.sh publish), and $GITHUB_REF is none"
+          fi
+          main_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) || fail "cannot resolve main"
+          if [ "$DRY_RUN" = true ]; then out publish false; else out publish true; fi
+          out version "$version"; out latest "$latest"; out main_commit "$main_commit"
+          echo "${version:-dry run of $GITHUB_SHA}: latest=$latest dry_run=$DRY_RUN"
+
+  release:
+    name: Build, test, scan, publish and attest
+    needs: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: write          # the GitHub release
+      packages: write          # push to ghcr.io
+      id-token: write          # sign the attestations (Sigstore)
+      attestations: write      # store the attestations
+      security-events: write   # upload the image scan
+    env:
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      TAG: ${{ needs.plan.outputs.version }}
+    steps:
+      # The commit this workflow runs from, which is the version's tag: one checkout for the build, the scripts below and
+      # the release's files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare the runner
+        run: .github/scripts/runner.sh
+
+      - name: Build with build.sh
+        env:
+          IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/jupyter-ai-runner
+          IMAGE_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          IMAGE=${IMAGE_REPOSITORY,,}
+          IMAGE=$IMAGE VERSION=$TAG PULL=newer ./build.sh
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Test the image, its systemd service and the release's files
+        run: |
+          failed=0
+          for t in image unit release; do "tests/$t.sh" "$IMAGE:latest" || failed=1; done
+          exit "$failed"
+
+      - name: Image facts and archive
+        id: facts
+        run: |
+          # The digests of the bases this build used (they are tags), and the versions in it.
+          pin() { sed -n "s/^ARG $1=//p" image/Containerfile | sed -n 1p; }
+          {
+            echo "debian_base=$(podman image inspect "$DEBIAN_IMAGE" --format '{{.Digest}}')"
+            echo "distroless_base=$(podman image inspect "$DISTROLESS_IMAGE" --format '{{.Digest}}')"
+            for name in UV PYTHON OPENCODE PI; do echo "${name,,}=$(pin "${name}_VERSION")"; done
+            echo "jupyterlab=$(sed -n 's/^jupyterlab==\([^ ;]*\).*/\1/p' <(podman run --rm --network none --entrypoint /bin/cat "$IMAGE:latest" /opt/venv/constraints.txt))"
+          } >> "$GITHUB_OUTPUT"
+          podman save --format docker-archive -o "$SCRATCH/image.tar" "$IMAGE:latest"
+          ls -l "$SCRATCH/image.tar"
+
+      - name: Trivy (image vulnerabilities)
+        # One scan (one vulnerability database download): all findings as SARIF for the Security tab; the fixable ones
+        # (with a fixed version) as a table for the job summary and the release notes.
+        run: |
+          podman run --rm -v "$SCRATCH:/scan" "$TRIVY_IMAGE" image --input /scan/image.tar --scanners vuln \
+            --format json --output /scan/trivy-image.json
+          podman run --rm -v "$SCRATCH:/scan" "$TRIVY_IMAGE" convert --format sarif \
+            --output /scan/trivy-image.sarif /scan/trivy-image.json
+          cp "$SCRATCH/trivy-image.sarif" .
+          jq -r -f .github/scripts/fixable-findings.jq "$SCRATCH/trivy-image.json" > fixable.md
+          { echo '### Trivy'; cat fixable.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: SBOM (Syft, SPDX JSON)
+        run: |
+          podman run --rm -v "$SCRATCH:/scan" "$SYFT_IMAGE" docker-archive:/scan/image.tar -o spdx-json=/scan/sbom.spdx.json
+          cp "$SCRATCH/sbom.spdx.json" sbom.spdx.json
+          rm "$SCRATCH/image.tar"
+          size=$(stat -c %s sbom.spdx.json); echo "SBOM: $size bytes"
+          # actions/attest takes an SBOM of at most 16 MB.
+          [ "$size" -le 16000000 ] || { echo "::error::SBOM is $size bytes, over the 16 MB attestation limit"; exit 1; }
+
+      - name: The source of the image's Debian packages
+        run: .github/scripts/debian-sources.sh "$IMAGE:latest" "$SCRATCH/debian-sources.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-and-scan
+          path: |
+            sbom.spdx.json
+            trivy-image.sarif
+
+      # Publishing: push the release tag, attest that digest, create the release, and move :latest last, so a failure never
+      # leaves an unattested image under :latest.
+      - name: Push to ghcr.io
+        id: push
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # "Re-run jobs" of a run that made its release would put another image under the release's tag.
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$TAG is released already"; exit 1
+          fi
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # actions/attest pushes the attestations with the credentials in ~/.docker/config.json only: podman writes
+          # that file too (the same format).
+          mkdir -p "$HOME/.docker"
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin --authfile "$HOME/.docker/config.json"
+          podman push --digestfile digest "$IMAGE:$TAG"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: env.PUBLISH == 'true'
+        with:
+          sarif_file: trivy-image.sarif
+          category: release-image
+          # Under main, where the Security tab shows it, and not under the version's tag that this runs from.
+          ref: refs/heads/main
+          sha: ${{ needs.plan.outputs.main_commit }}
+
+      # What an installation runs, for this release and this image alone. A dry run has pushed no image: its files name
+      # the digest the image has on this runner, and are there to be looked at.
+      - name: The release's files (get.sh, install.tar.gz, image.txt)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          [ -n "$DIGEST" ] || DIGEST=$(podman image inspect "$IMAGE:latest" --format '{{.Digest}}')
+          .github/scripts/release-assets.sh assets "$GITHUB_REPOSITORY" "${TAG:-v0.0.0}" "$IMAGE@$DIGEST"
+          sha256sum assets/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUBLISH != 'true'
+        with:
+          name: release-files
+          path: assets
+
+      - name: Attest build provenance
+        if: env.PUBLISH == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # get.sh names install.tar.gz and the image by their digests: with it, all that an installation runs is attested.
+      - name: Attest the release's files
+        if: env.PUBLISH == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
+
+      - name: Attest SBOM
+        if: env.PUBLISH == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: GitHub release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+          DEBIAN_BASE: ${{ steps.facts.outputs.debian_base }}
+          DISTROLESS_BASE: ${{ steps.facts.outputs.distroless_base }}
+          OPENCODE: ${{ steps.facts.outputs.opencode }}
+          PI: ${{ steps.facts.outputs.pi }}
+          JUPYTERLAB: ${{ steps.facts.outputs.jupyterlab }}
+          PYTHON: ${{ steps.facts.outputs.python }}
+          UV: ${{ steps.facts.outputs.uv }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          blob="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG"
+          changes=$(awk -v version="$TAG" '/^## /{on = ($2 == version); next} on' CHANGELOG.md)
+          [ -n "$changes" ] || { echo "::error::CHANGELOG.md has no entry for $TAG"; exit 1; }
+          cat > notes.md <<EOF
+          JupyterLab, driven by a coding agent, in a rootless container under systemd. Install this release, or move an
+          installation to it ([README]($blob/README.md#install)):
+
+          \`curl -fsSL $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/get.sh | bash\`
+
+          $changes
+
+          ### What is in it
+
+          | | |
+          | --- | --- |
+          | Agents | OpenCode $OPENCODE (compiled here from its source, without the part that is not open source), Pi $PI |
+          | JupyterLab | $JUPYTERLAB, on CPython $PYTHON; uv $UV |
+          | Image | \`$IMAGE:$TAG\` = \`$IMAGE@$DIGEST\` (also in \`image.txt\`), for x86-64 |
+          | Installer | \`get.sh\`, for this release alone; it fetches \`install.tar.gz\` (\`install.sh\` and the unit template) from here |
+          | Attestations | SLSA build provenance of the image and of \`get.sh\`, \`install.tar.gz\` and \`image.txt\`; an SPDX SBOM of the image (\`sbom.spdx.json\`, also attached) |
+          | Bases | runtime \`$DISTROLESS_IMAGE@$DISTROLESS_BASE\`; build stages and tools from \`$DEBIAN_IMAGE@$DEBIAN_BASE\` |
+          | Licences | this repository: MIT; the parts of the image: [each its own]($blob/SECURITY.md#licences). \`debian-sources.tar\` is the source of the Debian packages in it |
+
+          Built, tested and scanned by [this workflow run]($run_url).
+
+          ### Security at release time
+
+          $(cat fixable.md)
+
+          Scanned with Trivy when released. The daily scan re-checks the newest release's image against each day's
+          vulnerability data, with all findings, fixable or not, in the repository's Security tab (code scanning, tool
+          Trivy, category trivy-image); the SBOM lists every package.
+
+          Verify the image by hand: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`, and a
+          downloaded \`get.sh\`: \`gh attestation verify get.sh --repo $GITHUB_REPOSITORY\`.
+          EOF
+          gh release create "$TAG" --verify-tag --latest="$LATEST" --title "$TAG" --notes-file notes.md \
+            sbom.spdx.json assets/get.sh assets/install.tar.gz assets/image.txt "$SCRATCH/debian-sources.tar"
+
+      - name: Move latest
+        # A registry-side copy of the attested manifest (skopeo, preinstalled on the runner): the same bytes, so the
+        # same digest; --preserve-digests refuses anything else.
+        if: env.PUBLISH == 'true' && needs.plan.outputs.latest == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:latest"
+          latest=$(skopeo inspect --format '{{.Digest}}' "docker://$IMAGE:latest")
+          [ "$latest" = "$DIGEST" ] || { echo "::error::latest is $latest, not $DIGEST"; exit 1; }

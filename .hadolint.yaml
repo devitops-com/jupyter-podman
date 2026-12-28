@@ -1,0 +1,7 @@
+# Hadolint configuration (read from the working directory by the code-scan workflow and by a local `hadolint
+# image/Containerfile`).
+ignored:
+  # Pin versions in apt-get install: Debian removes superseded package versions from its archive, so a pinned version
+  # stops installing within weeks and breaks every rebuild. The release's SBOM records the versions; security updates
+  # arrive with a newer base and a new release.
+  - DL3008

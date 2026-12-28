@@ -54,6 +54,10 @@ if [ ! -x "$VIRTUAL_ENV/bin/python" ]; then
 fi
 
 # --- the agents ----------------------------------------------------------------
+# Two files name processes of the container before this one: OpenCode's of its
+# background service, and the lock of a Codex update that was cut short, for
+# which the next one would wait ten minutes.
+rm -rf "$HOME/.local/state/opencode/service.json" "$HOME"/.codex/packages/*/install.lock.d
 # Whatever goes wrong with one of them, JupyterLab has to come up.
 /opt/agents.sh || echo "[entrypoint] WARNING: the agents are not completely set up (above)" >&2
 

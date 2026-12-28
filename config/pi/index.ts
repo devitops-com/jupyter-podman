@@ -83,7 +83,7 @@ export default async function (pi: ExtensionAPI) {
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
 		pi.on("session_start", (_event, ctx) => {
-			ctx.ui.notify(`The model server ${SERVER} does not answer (${reason}). /reload asks it again.`, "warning");
+			ctx.ui.notify(`The model server ${SERVER} does not answer (${reason}). /reload asks it again, and /model then takes its model.`, "warning");
 		});
 	}
 }

@@ -6,6 +6,7 @@ workflow needs and points the server at the mounted workspace.
 import hashlib
 import hmac
 import os
+import shutil
 
 c = get_config()  # noqa: F821  (provided by Jupyter)
 
@@ -103,9 +104,9 @@ c.YRoomManager.auto_free_interval = 10**9
 # to none of them.
 _personas = {"opencode": "OpenCodeAcpPersona", "pi": "PiAcpPersona", "copilot": "CopilotAcpPersona"}
 _agent = os.environ.get("AGENT", "opencode")
-c.PersonaManager.default_persona_id = (
-    f"jupyter-ai-personas::jupyter_ai_acp_client::{_personas.get(_agent, _personas['opencode'])}"
-)
+if _agent not in _personas or not shutil.which(_agent):
+    _agent = "opencode"
+c.PersonaManager.default_persona_id = f"jupyter-ai-personas::jupyter_ai_acp_client::{_personas[_agent]}"
 # Each agent has the Jupyter MCP server in its own configuration (image/agents.sh),
 # for the terminal too. The chat would hand it over once more.
 c.PersonaManager.builtin_mcp_servers = []

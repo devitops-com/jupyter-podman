@@ -8,5 +8,6 @@
 !patches
 !config
 !image
+!LICENSE
 **/__pycache__
 **/*.pyc

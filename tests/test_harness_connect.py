@@ -6,8 +6,8 @@ Verifies the riskiest integration join:
                     ->  connects the `jupyter` MCP server (via the stdio proxy)
                     ->  the agent responds.
 
-Run inside the container with JupyterLab up and ANTHROPIC_AUTH_TOKEN set:
-    python /opt/tests/test_harness_connect.py
+Run inside the container with JupyterLab up, and with Claude Code and its SDK installed (BUILD.md):
+    podman exec -i -w /work jupyter-ai-runner python - < tests/test_harness_connect.py
 """
 from __future__ import annotations
 

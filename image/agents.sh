@@ -1,7 +1,9 @@
 #!/bin/bash
-# agents.sh: gives each agent what this container has for it: the Jupyter MCP server, with its tools allowed; the
-# workspace instructions (config/AGENTS.md); and the model server that install.sh names, if any. Run at every start
-# (entrypoint.sh), and by install-agent.
+# agents.sh [PART...]: gives each agent what this container has for it: the Jupyter MCP server, with its tools allowed;
+# the workspace instructions (config/AGENTS.md); and the model server that install.sh names, if any. Run at every start
+# (entrypoint.sh) and by install-agent, for all of them: models pi codex copilot claude. Each part is a process of its own,
+# so that one that fails leaves the others alone. A terminal runs `models` before it starts an agent (agent-shell.sh): the
+# server may serve another model by then. That part fails when there is a server that does not answer.
 #
 # HOME belongs to the user: it is a folder of theirs, and holds the settings they make. So where an agent reads a second
 # configuration, that is what is written here (OpenCode, Codex), or a link to an extension (Pi). Claude Code and Copilot
@@ -15,8 +17,17 @@ INSTRUCTIONS=/opt/config/AGENTS.md
 PROXY=/opt/venv/bin/jupyter-server-mcp-proxy
 RUN_DIR=/tmp/agents
 STATE_DIR=$HOME/.local/state/jupyter-ai-runner
+SERVED=$STATE_DIR/models.json
+mkdir -p "$RUN_DIR" "$STATE_DIR"
 say() { echo "[agents] $*"; }
 warn() { echo "[agents] WARNING: $*" >&2; }
+
+if [ $# = 0 ]; then
+    for part in models pi codex copilot claude; do
+        "$0" "$part" || [ "$part" = models ] || warn "$part is not completely set up"
+    done
+    exit 0
+fi
 
 # merge FILE JQ-ARGUMENTS...: FILE, made if it is not there, goes through jq. One that jq cannot read stays as it is.
 # Copilot writes lines of // comment at the top of its files.
@@ -32,58 +43,58 @@ merge() {
         warn "$file is not valid JSON: left as it is"
     fi
 }
+link() { [ -e "$2" ] || [ -L "$2" ] || ln -s "$1" "$2"; }              # link TARGET FILE: unless the user has one there
+installed() { [ -x "$HOME/.local/bin/$1" ]; }
 
-# --- the model server ------------------------------------------------------------------------------------------------
-# Its name for the model, and the context, come from the server itself. One that does not answer yet is taken to serve
-# what it did last time.
-mkdir -p "$RUN_DIR" "$STATE_DIR"
-key=''
-[ ! -r /run/secrets/model-key ] || key=$(sed -n '1s/[[:space:]]*$//p' /run/secrets/model-key)
-echo "${key:-none}" > "$RUN_DIR/model-key"
-model='' context=''
-if [ -n "${MODEL_SERVER_URL:-}" ]; then
-    if served=$(curl -fsS -m 5 -H @<(printf 'Authorization: Bearer %s\n' "${key:-none}") "$MODEL_SERVER_URL/v1/models" \
-            | jq -ce '.data[0] | {id, context: (.context_length // .max_model_len)} | select(.id)'); then
-        echo "$served" > "$STATE_DIR/model.json"
-        say "model server $MODEL_SERVER_URL: $served"
-    elif [ -s "$STATE_DIR/model.json" ]; then
-        warn "the model server $MODEL_SERVER_URL does not answer: taking $(< "$STATE_DIR/model.json"), as last time"
+# --- the model server, for OpenCode and Codex (Pi asks it itself: config/pi/index.ts) ------------------------------------
+# Its names for the models, and their contexts, come from the server itself. One that does not answer is taken to serve
+# what it did last time. All of it ends up in configuration files: OpenCode would put a file's content in the place of a
+# name such as {file:...}, and a line break in a number would be another setting of Codex. So nothing is taken as it comes.
+part_models() {
+    local url=${MODEL_SERVER_URL:-} key='' models='[]' answer=0 user='{}'
+    [ ! -r /run/secrets/model-key ] || key=$(sed -n '1s/[[:space:]]*$//p' /run/secrets/model-key)
+    echo "${key:-none}" > "$RUN_DIR/model-key"
+    if [ -n "$url" ]; then
+        if models=$(curl -fsS -m 5 -H @<(printf 'Authorization: Bearer %s\n' "${key:-none}") "$url/v1/models" | jq -ce '
+                [.data[] | {id: (.id | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._:/@+ -]*$"))),
+                            context: ([.context_length, .max_model_len | numbers | floor] | first)}] | select(length > 0)'); then
+            jq -nc --arg url "$url" --argjson models "$models" '{$url, $models}' > "$SERVED.new"
+            mv "$SERVED.new" "$SERVED"
+            say "model server $url: $(jq -r 'map("\(.id) (context: \(.context // "not said"))") | join(", ")' <<< "$models")"
+        else
+            answer=1
+            models=$(jq -ce --arg url "$url" 'select(.url == $url).models' "$SERVED" 2> /dev/null) || models='[]'
+            warn "the model server $url does not answer, or names no model$([ "$models" = '[]' ] || echo ": taking what it served last time")"
+        fi
     else
-        warn "the model server $MODEL_SERVER_URL does not answer, and has never done so"
+        say "no model server set up (install.sh --model-server): log in to one of a provider, with \`opencode auth login\`, or /login in Pi"
     fi
-    if [ -s "$STATE_DIR/model.json" ]; then
-        model=$(jq -r .id "$STATE_DIR/model.json")
-        context=$(jq -r '.context // empty' "$STATE_DIR/model.json")
+
+    # OPENCODE_CONFIG names this file. OpenCode reads it after the user's own, ~/.config/opencode/opencode.json, so what
+    # that one says of the same things is repeated at its end. The limits: without them OpenCode takes 200,000 tokens, and
+    # asks for 32,000 with every request, which a smaller model refuses. The instructions in the work folder are named
+    # here, because OpenCode reads nothing of a project by itself (OPENCODE_DISABLE_PROJECT_CONFIG). The MCP server is
+    # reached over HTTP and not through the proxy: OpenCode waits two seconds for it, which the proxy may take to start.
+    if [ -s "$HOME/.config/opencode/opencode.json" ]; then
+        user=$(jq -ce 'objects' "$HOME/.config/opencode/opencode.json" 2> /dev/null) || user='{}'
     fi
-else
-    say "no model server set up (install.sh --model-server): log in to one of a provider, with \`opencode auth login\`, or /login in Pi"
-fi
+    jq --arg url "$url" --argjson models "$models" --arg work "$WORK_DIR" --argjson user "$user" '
+        .instructions += [$work + "/AGENTS.md"]
+        | if $url == "" then del(.providers) else
+            .providers.local.settings.baseURL = $url + "/v1"
+            | if $models == [] then . else .providers.local.models = ($models | map((.context // 32768) as $context
+                | {key: .id, value: {limit: {$context, output: ([16384, ($context / 4 | floor)] | min)}}}) | from_entries) end
+            | .providers.local *= ($user.providers.local? // {}) end
+        | .permissions += ($user.permissions? | arrays // [])
+        | .mcp.servers.jupyter *= ($user.mcp.servers.jupyter? // {})' /opt/config/opencode.json > "$RUN_DIR/opencode.json.new"
+    mv "$RUN_DIR/opencode.json.new" "$RUN_DIR/opencode.json"
 
-# --- OpenCode --------------------------------------------------------------------------------------------------------
-# OPENCODE_CONFIG names this file; ~/.config/opencode/opencode.json is the user's. The MCP server over HTTP and not
-# through the proxy: OpenCode waits two seconds for it, which the proxy may take to start. The file of a background
-# service names a process of the container before this one.
-rm -f "$HOME/.local/state/opencode/service.json"
-jq --arg url "${MODEL_SERVER_URL:-}" --arg model "$model" '
-    if $url == "" then del(.providers) else .providers.local.settings.baseURL = $url + "/v1" end
-    | if $model != "" then .providers.local.models = {($model): {}} else . end' /opt/config/opencode.json > "$RUN_DIR/opencode.json"
-
-# --- Pi --------------------------------------------------------------------------------------------------------------
-mkdir -p "$HOME/.pi/agent/extensions"
-ln -sfn /opt/config/pi "$HOME/.pi/agent/extensions/jupyter-ai-runner"
-
-# --- Codex, where the user has installed it ------------------------------------------------------------------------------
-# /etc/codex/config.toml leads to this file; ~/.codex/config.toml is the user's. JSON's strings are TOML's as well.
-# The lock is what an update leaves behind when the container ends under it: the next one would wait for ten minutes.
-if [ -x "$HOME/.local/bin/codex" ]; then
-    rm -rf "$HOME"/.codex/packages/*/install.lock.d
-    [ -e "$HOME/.codex/AGENTS.md" ] || ln -s "$INSTRUCTIONS" "$HOME/.codex/AGENTS.md"
-    mkdir -p "$HOME/.cache/uv"
-    jq -nr --arg url "${MODEL_SERVER_URL:-}" --arg model "$model" --arg context "$context" --arg work "$WORK_DIR" \
-        --arg proxy "$PROXY" --arg cache "$HOME/.cache/uv" --arg key "$RUN_DIR/model-key" '
-        (if $url != "" and $model != "" then
-            "model = \($model | @json)", "model_provider = \"local\"",
-            (if $context != "" then "model_context_window = \($context)" else empty end),
+    # /etc/codex/config.toml leads to this file; ~/.codex/config.toml is the user's. JSON's strings are TOML's as well.
+    jq -nr --arg url "$url" --argjson models "$models" --arg work "$WORK_DIR" --arg proxy "$PROXY" \
+        --arg cache "$HOME/.cache/uv" --arg key "$RUN_DIR/model-key" '
+        (if $models != [] then
+            "model = \($models[0].id | @json)", "model_provider = \"local\"",
+            ($models[0].context | numbers | "model_context_window = \(.)"),
             "[model_providers.local]", "name = \"Local model server\"", "base_url = \($url + "/v1" | @json)",
             "[model_providers.local.auth]", "command = \"/usr/bin/cat\"", "args = [\($key | @json)]"
          else empty end),
@@ -92,70 +103,87 @@ if [ -x "$HOME/.local/bin/codex" ]; then
         "[sandbox_workspace_write]", "network_access = true", "writable_roots = [\"/venv\", \($cache | @json)]",
         "[mcp_servers.jupyter]", "command = \($proxy | @json)", "startup_timeout_sec = 30",
         "default_tools_approval_mode = \"approve\"",
-        "[mcp_servers.jupyter.env]", "JUPYTER_RUNTIME_DIR = \"/tmp/jupyter-runtime\""' > "$RUN_DIR/codex.toml"
+        "[mcp_servers.jupyter.env]", "JUPYTER_RUNTIME_DIR = \"/tmp/jupyter-runtime\""' > "$RUN_DIR/codex.toml.new"
+    mv "$RUN_DIR/codex.toml.new" "$RUN_DIR/codex.toml"
+    return "$answer"
+}
+
+part_pi() {
+    mkdir -p "$HOME/.pi/agent/extensions"
+    ln -sfn /opt/config/pi "$HOME/.pi/agent/extensions/jupyter-ai-runner"
+}
+
+# --- what the user has installed (install-agent) -----------------------------------------------------------------------------
+part_codex() {
+    installed codex || return 0
+    mkdir -p "$HOME/.codex" "$HOME/.cache/uv"        # the second: Codex lets a command write there only if it exists
+    link "$INSTRUCTIONS" "$HOME/.codex/AGENTS.md"
     say "Codex: set up"
-fi
+}
 
-# --- GitHub Copilot, where the user has installed it ---------------------------------------------------------------------
-if [ -x "$HOME/.local/bin/copilot" ]; then
-    copilot=$HOME/.copilot
-    merge "$copilot/mcp-config.json" --arg proxy "$PROXY" '.mcpServers.jupyter = {type: "local", command: $proxy, args: [],
+part_copilot() {
+    local dir=$HOME/.copilot
+    installed copilot || return 0
+    merge "$dir/mcp-config.json" --arg proxy "$PROXY" '.mcpServers.jupyter = {type: "local", command: $proxy, args: [],
         env: {JUPYTER_RUNTIME_DIR: "/tmp/jupyter-runtime"}, tools: ["*"]}'
-    merge "$copilot/config.json" --arg work "$WORK_DIR" '.trustedFolders = ((.trustedFolders // []) + [$work] | unique)'
+    merge "$dir/config.json" --arg work "$WORK_DIR" '.trustedFolders = ((.trustedFolders // []) + [$work] | unique)'
     # toolName null: every tool of the server
-    merge "$copilot/permissions-config.json" --arg work "$WORK_DIR" '{kind: "mcp", serverName: "jupyter", toolName: null} as $all
+    merge "$dir/permissions-config.json" --arg work "$WORK_DIR" '{kind: "mcp", serverName: "jupyter", toolName: null} as $all
         | .locations[$work].tool_approvals |= (((. // []) - [$all]) + [$all])'
-    [ -e "$copilot/copilot-instructions.md" ] || ln -s "$INSTRUCTIONS" "$copilot/copilot-instructions.md"
+    link "$INSTRUCTIONS" "$dir/copilot-instructions.md"
     say "Copilot: set up"
-fi
+}
 
-# --- Claude Code, where the user has installed it ------------------------------------------------------------------------
-[ -x "$HOME/.local/bin/claude" ] || exit 0
-claude_dir=$HOME/.claude
-mkdir -p "$claude_dir/rules"
-# An older image was root's, and the plugin records name its HOME.
-for record in "$claude_dir"/plugins/{installed_plugins,known_marketplaces}.json; do
-    if [ -f "$record" ] && grep -q '"/root/\.claude/' "$record"; then
-        sed -i "s#\"/root/\.claude/#\"$claude_dir/#g" "$record"
-        say "$(basename "$record"): /root/.claude -> $claude_dir"
-    fi
-done
-# The instructions are a rule of their own beside the user's CLAUDE.md. An older image wrote them there.
-ln -sfn "$INSTRUCTIONS" "$claude_dir/rules/jupyter.md"
-if [ "$(head -1 "$claude_dir/CLAUDE.md" 2> /dev/null)" = "# Workspace instructions for agents" ]; then rm "$claude_dir/CLAUDE.md"; fi
+part_claude() {
+    local dir=$HOME/.claude record host_settings=/opt/host-claude-config/settings.json
+    installed claude || return 0
+    mkdir -p "$dir/rules"
+    # An older image was root's, and the plugin records name its HOME.
+    for record in "$dir"/plugins/{installed_plugins,known_marketplaces}.json; do
+        if [ -f "$record" ] && grep -q '"/root/\.claude/' "$record"; then
+            sed -i "s#\"/root/\.claude/#\"$dir/#g" "$record"
+            say "$(basename "$record"): /root/.claude -> $dir"
+        fi
+    done
+    # The instructions are a rule of their own beside the user's CLAUDE.md. An older image wrote them there.
+    ln -sfn "$INSTRUCTIONS" "$dir/rules/jupyter.md"
+    if [ "$(head -1 "$dir/CLAUDE.md" 2> /dev/null)" = "# Workspace instructions for agents" ]; then rm "$dir/CLAUDE.md"; fi
 
-# The host's settings.json (install.sh --claude-config) is copied anew at every start: the model server, its token, the
-# theme. A model server on the host itself: the container has a network of its own, where the host's addresses
-# (HOST_ADDRESSES, from install.sh) lead back into the container. There the host is host.containers.internal.
-host_settings=/opt/host-claude-config/settings.json
-if [ -f "$host_settings" ]; then
-    if jq -e --arg host "localhost,${HOST_ADDRESSES:-}" '
-        if .env.ANTHROPIC_BASE_URL then .env.ANTHROPIC_BASE_URL |= (
-            . as $url | (capture("^(?<scheme>https?://)(?<name>[^/:]+)(?<rest>.*)$") // null) as $u
-            | if $u and (($u.name | startswith("127.")) or ($host | split(",") | index($u.name)))
-              then $u.scheme + "host.containers.internal" + $u.rest else $url end)
-          else . end' "$host_settings" > "$RUN_DIR/claude-settings.json"; then
-        mv "$RUN_DIR/claude-settings.json" "$claude_dir/settings.json"
-        say "Claude Code: the host's settings.json (model server: $(jq -r '.env.ANTHROPIC_BASE_URL // "none"' "$claude_dir/settings.json"))"
-    else
-        warn "the host's settings.json is not valid JSON: Claude Code keeps the settings it has"
+    # The host's settings.json (install.sh --claude-config) is copied anew at every start: the model server, its token,
+    # the theme. A model server on the host itself: the container has a network of its own, where the host's names and
+    # main address (HOST_ADDRESSES, from install.sh) lead back into the container. There the host is host.docker.internal,
+    # which podman knows as well, and which a Basalt without a key answers to.
+    if [ -f "$host_settings" ]; then
+        if jq -e --arg host "localhost,${HOST_ADDRESSES:-}" '
+            if .env.ANTHROPIC_BASE_URL then .env.ANTHROPIC_BASE_URL |= (
+                . as $url | (capture("^(?<scheme>https?://)(?<name>[^/:]+)(?<rest>.*)$") // null) as $u
+                | if $u and (($u.name | startswith("127.")) or ($host | split(",") | index($u.name)))
+                  then $u.scheme + "host.docker.internal" + $u.rest else $url end)
+              else . end' "$host_settings" > "$RUN_DIR/claude-settings.json"; then
+            mv "$RUN_DIR/claude-settings.json" "$dir/settings.json"
+            say "Claude Code: the host's settings.json (model server: $(jq -r '.env.ANTHROPIC_BASE_URL // "none"' "$dir/settings.json"))"
+        else
+            warn "the host's settings.json is not valid JSON: Claude Code keeps the settings it has"
+        fi
     fi
-fi
-merge "$claude_dir/settings.json" '.permissions.allow = (((.permissions.allow // []) + ["mcp__jupyter"]) | unique)'
-# At user scope the server is there for every session, without a question. Trust in /work: the first session would ask
-# otherwise, and hold the status line back.
-merge "$HOME/.claude.json" --arg work "$WORK_DIR" --arg proxy "$PROXY" '
-    .mcpServers.jupyter = {type: "stdio", command: $proxy, args: [], env: {JUPYTER_RUNTIME_DIR: "/tmp/jupyter-runtime"}}
-    | .projects[$work].hasTrustDialogAccepted = true'
+    merge "$dir/settings.json" '.permissions.allow = (((.permissions.allow // []) + ["mcp__jupyter"]) | unique)'
+    # At user scope the server is there for every session, without a question. Trust in /work: the first session would
+    # ask otherwise, and hold the status line back.
+    merge "$HOME/.claude.json" --arg work "$WORK_DIR" --arg proxy "$PROXY" '
+        .mcpServers.jupyter = {type: "stdio", command: $proxy, args: [], env: {JUPYTER_RUNTIME_DIR: "/tmp/jupyter-runtime"}}
+        | .projects[$work].hasTrustDialogAccepted = true'
 
-# The status line and the worktrees plugin, from two repositories of the user (install.sh mounts them where they are).
-# statusline.sh calls gitstatus.sh at ~/git/bash-git-prompt. -y: there is no terminal here to ask on.
-if [ -d /opt/claude-statusline ]; then
-    mkdir -p "$HOME/git"
-    ln -sfn /opt/claude-statusline/statusline.sh "$claude_dir/statusline.sh"
-    [ ! -d /opt/bash-git-prompt ] || ln -sfn /opt/bash-git-prompt "$HOME/git/bash-git-prompt"
-    if ! { claude plugin marketplace add /opt/claude-statusline && claude plugin install worktrees@claude-statusline -y; } > /dev/null 2>&1; then
-        warn "the worktrees plugin of claude-statusline is not set up"
+    # The status line and the worktrees plugin, from two repositories of the user (install.sh mounts them where they are).
+    # statusline.sh calls gitstatus.sh at ~/git/bash-git-prompt. -y: there is no terminal here to ask on.
+    if [ -d /opt/claude-statusline ]; then
+        mkdir -p "$HOME/git"
+        ln -sfn /opt/claude-statusline/statusline.sh "$dir/statusline.sh"
+        [ ! -d /opt/bash-git-prompt ] || ln -sfn /opt/bash-git-prompt "$HOME/git/bash-git-prompt"
+        if ! { claude plugin marketplace add /opt/claude-statusline && claude plugin install worktrees@claude-statusline -y; } > /dev/null 2>&1; then
+            warn "the worktrees plugin of claude-statusline is not set up"
+        fi
     fi
-fi
-say "Claude Code: set up"
+    say "Claude Code: set up"
+}
+
+for part; do "part_$part"; done
