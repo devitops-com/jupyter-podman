@@ -93,13 +93,14 @@ The files of this repository are under the MIT licence. The image is a collectio
 
 | Part | Licence | Its text in the image |
 |---|---|---|
-| Debian's packages (bash, coreutils, git and others) | many, the GPL and the LGPL among them | `/usr/share/doc/<package>/copyright`, `/usr/share/common-licenses` |
+| Debian's packages (bash, coreutils, curl and others) | many, the GPL and the LGPL among them | `/usr/share/doc/<package>/copyright`, `/usr/share/common-licenses` |
+| git | GPL-2.0, parts of it LGPL-2.1 | `/usr/share/licenses/git/` |
 | Python packages | BSD, MIT, Apache-2.0 and similar; a few under the MPL-2.0 or EPL | `/opt/venv/lib/python3.14/site-packages/*.dist-info` |
 | CPython, uv | PSF, and those of its libraries; MIT or Apache-2.0 | `/usr/share/licenses/{cpython,uv}` |
 | OpenCode, Pi, `pi-acp` | MIT, and those of what is compiled in: Bun with parts of WebKit (LGPL), FFmpeg (LGPL), npm packages | `/usr/share/licenses/{opencode,pi,pi-acp,bun}` |
 
-- **Source:** Debian's packages are in the image unchanged. The source of exactly these versions is attached to every
-  release as `debian-sources.tar`. Where the source of Bun's and FFmpeg's parts is, `/usr/share/licenses/bun/LICENSE.md`
+- **Source:** Debian's packages are in the image unchanged. The source of exactly these versions, and that of git, is
+  attached to every release as `debian-sources.tar`. Where the source of Bun's and FFmpeg's parts is, `/usr/share/licenses/bun/LICENSE.md`
   and `/usr/share/licenses/opencode/opentui/FFMPEG-SOURCE.md` say.
 - **No agent under commercial terms is in the image.** `install-agent` downloads those from their vendors on your
   machine, after it has named the terms. OpenCode's own release program contains such a part, Anthropic's Agent SDK, so
@@ -136,9 +137,13 @@ download against a checksum from the same vendor, and Copilot's does where it ca
 
 Neither the SBOM nor the scan sees the npm packages that are compiled into OpenCode and Pi; which they are,
 `/usr/share/licenses/{opencode,pi}/THIRD-PARTY.txt` in the image lists. Their fixes come with a new version of the agent.
+They do not see `git` either, which is built from its project's release: the daily scan's summary says when there is a
+newer one.
 
 All findings are in the repository's Security tab. Most of the image's are in Debian packages for which there is no fix
-yet; the notes of a release list those that had one. When a fix for a serious one exists, the daily scan fails, and the
+yet; the notes of a release list those that had one. `curl` is a newer one from Debian's backports, which has most of its
+vulnerabilities fixed. Trivy does not know that, so [`.trivyignore-image`](.trivyignore-image) names these, and where it
+says so. When a fix for a serious one exists, the daily scan fails, and the
 maintainer knows that a new release is due ([BUILD.md](BUILD.md#when-is-it-time-for-a-release)).
 
 Nothing updates an installation by itself: run the install command again. The commercial agents update themselves in

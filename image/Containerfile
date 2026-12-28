@@ -215,6 +215,34 @@ RUN set -eu; \
     install -D -m 0755 pi-acp.sh /links/usr/local/bin/pi-acp; \
     ln -s /opt/pi/pi /links/usr/local/bin/pi
 
+# ---------------------------------------------------------------- git stage
+# git from its project's own release: Debian's has vulnerabilities that were fixed on 2026-11-10, also in its backports.
+# Built without expat, which is for pushing over WebDAV alone, and without what needs Perl, Python or Tcl (git's mail,
+# Subversion, gitk). The SHA-256 is that of https://www.kernel.org/pub/software/scm/git/sha256sums.asc.
+FROM ${DEBIAN_IMAGE} AS git
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev libcurl4-openssl-dev libpcre2-dev make \
+        xz-utils zlib1g-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG GIT_VERSION=2.56.1
+ARG GIT_SHA256=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /tmp/git.tar.xz "https://www.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"; \
+    echo "$GIT_SHA256  /tmp/git.tar.xz" | sha256sum -c -; \
+    mkdir /tmp/git; \
+    tar -xJf /tmp/git.tar.xz -C /tmp/git --strip-components=1; \
+    make -C /tmp/git -j"$(nproc)" prefix=/usr gitexecdir=/usr/lib/git-core sysconfdir=/etc DESTDIR=/git CFLAGS="-O2 -g0" INSTALL_STRIP=-s \
+        USE_LIBPCRE=1 NO_EXPAT=1 NO_OPENSSL=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_GITWEB=1 NO_RUST=1 \
+        INSTALL_SYMLINKS=1 SKIP_DASHED_BUILT_INS=1 all install; \
+    mkdir -p /licenses/git; \
+    cp /tmp/git/COPYING /tmp/git/LGPL-2.1 /licenses/git/; \
+    rm -rf /tmp/git /tmp/git.tar.xz; \
+    /git/usr/bin/git --version | grep -F "$GIT_VERSION"
+
 # ---------------------------------------------------------------- toolbox stage
 FROM ${DISTROLESS_IMAGE} AS distroless
 
@@ -238,13 +266,13 @@ COPY --from=distroless /var/lib/dpkg/status.d/ /tmp/distroless/
 # /etc/codex/config.toml: Codex reads the system's configuration there. A link, because the user of the container cannot
 # write to /etc: agents.sh writes the file.
 #
-# Left out although git asks for it: Perl, for git's mail, Subversion and similar commands; 60 MB nothing here calls.
-# And what openssh-client asks for to make user accounts, which are not made here.
-ARG TOOLS="bash bzip2 coreutils curl dash debianutils diffutils fd-find file findutils git grep gzip hostname jq less \
-libc-bin mawk ncurses-base ncurses-bin openssh-client openssl patch procps ripgrep sed tar unzip xz-utils"
-ARG WITHOUT="git-man init-system-helpers libgdbm-compat4t64 libgdbm6t64 liberror-perl libperl5.40 perl perl-base \
-perl-modules-5.40 adduser base-passwd debconf libaudit-common libaudit1 libcap-ng0 libdb5.3t64 libdebconfclient0 \
-libpam-modules libpam-modules-bin libpam0g libsemanage-common libsemanage2 libsepol2 login.defs passwd"
+# No SSH client: nothing here uses one, no key of the user's is in the container, and git works over https.
+ARG TOOLS="bash bzip2 coreutils curl dash debianutils diffutils fd-find file findutils grep gzip hostname jq less \
+libc-bin mawk ncurses-base ncurses-bin openssl procps ripgrep sed tar unzip xz-utils"
+ARG WITHOUT="init-system-helpers libdb5.3t64"
+# curl and its library, which git uses too, are from Debian's backports: Debian 13's own is 8.14, with 52 known
+# vulnerabilities, of which the newer version has fixed 39 (.trivyignore-image). ngtcp2 and nghttp3 are what it needs.
+ARG BACKPORTS="src:curl src:ngtcp2 src:nghttp3"
 # REFRESH: a new value takes the packages anew (build.sh); a RUN step is cached by the arguments that it could use.
 ARG REFRESH=
 RUN set -eu; \
@@ -255,6 +283,8 @@ RUN set -eu; \
             -e 's/^(Package: .*)$/\1\nStatus: install ok installed/' "$record"; \
         echo; \
     done > /tmp/status; \
+    echo "deb http://deb.debian.org/debian trixie-backports main" > /etc/apt/sources.list.d/backports.list; \
+    printf '%s\n' "Package: $BACKPORTS" "Pin: release n=trixie-backports" "Pin-Priority: 990" > /etc/apt/preferences.d/backports; \
     apt-get update; \
     read -r -a tools <<< "$TOOLS"; \
     apt-get -o Dir::State::status=/tmp/status -o pkgCacheGen::Essential=none -o Dir::Cache::archives=/tmp/debs \
@@ -295,6 +325,8 @@ RUN mv /files/usr/share/licenses/jupyter-podman/LICENSES.md /files/usr/share/lic
 FROM ${DISTROLESS_IMAGE} AS runtime
 
 COPY --from=toolbox /rootfs/ /
+COPY --from=git /git/ /
+COPY --from=git /licenses/ /usr/share/licenses/
 
 # The venv and the CPython it points at, at the paths they were built at: the venv names those absolutely.
 COPY --from=pyvenv /usr/local/python /usr/local/python

@@ -44,7 +44,8 @@ The first build takes some minutes, most of them for OpenCode's packages; later 
 | `bun` | Bun, which both agents are compiled with; for the build only |
 | `opencode` | OpenCode, compiled from its source (below) |
 | `pi` | Pi's release program, and `pi-acp`, the adapter for JupyterLab's chat, as one file of JavaScript |
-| `toolbox` | bash, git, curl, jq, ripgrep and the usual tools, as files out of Debian's packages, with their package records and copyright files |
+| `git` | git, compiled from its project's release: Debian's lacks fixes of security faults |
+| `toolbox` | bash, curl, jq, ripgrep and the usual tools, as files out of Debian's packages, with their package records and copyright files |
 | runtime | `gcr.io/distroless/cc-debian13`, plus the above |
 
 - **It has a shell, on purpose.** A JupyterLab terminal is one, the agents run their commands in one, and `!command` in a
@@ -215,7 +216,7 @@ from a tag. `.github/scripts/release-assets.sh` makes them:
 | `install.tar.gz` | `install.sh` and the unit template. This `install.sh` runs the release's image, and has its folders in `~/jupyter-ai-runner` |
 | `image.txt` | the image by digest, for the daily scan |
 | `sbom.spdx.json` | the packages in the image (Syft) |
-| `debian-sources.tar` | [the source of the Debian packages](SECURITY.md#licences) (`.github/scripts/debian-sources.sh`) |
+| `debian-sources.tar` | [the source of the Debian packages and of git](SECURITY.md#licences) (`.github/scripts/debian-sources.sh`) |
 
 ### When is it time for a release?
 
@@ -228,9 +229,13 @@ there is a fix. GitHub reports that to the maintainer. A release for it is a pat
 | What | How |
 |---|---|
 | GitHub Actions, Python packages (`uv.lock`) | Dependabot proposes them weekly, a week after their release; `test.yml` builds and tests each proposal. By hand: `uv lock --upgrade-package <name>` |
-| uv, CPython, Bun, OpenCode, Pi (`image/Containerfile`), `pi-acp` (`image/pi-acp/`), the scanners (`.github/workflows/`) | by hand; `make pins` compares them with their projects' newest releases. Bun, OpenCode and Pi need their new SHA-256, the scanners their digest; uv and CPython only the version |
-| Debian, distroless | the newest at each release (`PULL=newer`) |
+| uv, CPython, git, Bun, OpenCode, Pi (`image/Containerfile`), `pi-acp` (`image/pi-acp/`), the scanners (`.github/workflows/`) | by hand; `make pins` compares them with their projects' newest releases. git, Bun, OpenCode and Pi need their new SHA-256, the scanners their digest; uv and CPython only the version |
+| Debian, distroless | the newest at each release (`PULL=newer`); `curl` and what it needs from Debian's backports (`BACKPORTS`) |
 
+- **`curl`:** when the backports have a newer one, look at [curl's own list](https://curl.se/docs/vuln.json) for what it has
+  fixed, and add that to `.trivyignore-image`.
+- **git:** the SHA-256 is in its project's `sha256sums.asc`. Its fixes no longer come with Debian's: raise it when
+  `make pins` shows a newer one with a security fix. When Debian has caught up, its package can take over again.
 - **OpenCode:** the SHA-256 is that of the source archive. Bun has to be the version that its `package.json` names
   (`packageManager`). The build stops when the source no longer has the stand-in for the Agent SDK, and the self-check
   when the SDK is found in the program all the same.

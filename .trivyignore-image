@@ -1,0 +1,70 @@
+# Vulnerabilities that Trivy reports for the image, and that are not in it or cannot apply. Both scans of the image use it.
+#
+# curl: the image has 8.23 from Debian's backports (image/Containerfile). Trivy goes by Debian 13's own version, 8.14, and
+# does not know that the newer one has these fixed. They are, by the curl project: https://curl.se/docs/vuln.json gives the
+# versions that each one affects, and 8.23.0 is not among them (looked up on 2026-12-28). image/image-check.py stops the
+# build if curl is ever older than that.
+CVE-2025-10966
+CVE-2025-14017
+CVE-2025-15079
+CVE-2025-15224
+CVE-2026-10536
+CVE-2026-107928
+CVE-2026-107929
+CVE-2026-11856
+CVE-2026-12064
+CVE-2026-13608
+CVE-2026-18924
+CVE-2026-19931
+CVE-2026-80229
+CVE-2026-80230
+CVE-2026-80255
+CVE-2026-82208
+CVE-2026-82209
+CVE-2026-8458
+CVE-2026-86409
+CVE-2026-86410
+CVE-2026-86414
+CVE-2026-87862
+CVE-2026-87863
+CVE-2026-87864
+CVE-2026-87865
+CVE-2026-87866
+CVE-2026-8926
+CVE-2026-8932
+CVE-2026-9079
+CVE-2026-9080
+CVE-2026-92386
+CVE-2026-92387
+CVE-2026-92388
+CVE-2026-92389
+CVE-2026-92390
+CVE-2026-92391
+CVE-2026-94266
+CVE-2026-9545
+CVE-2026-9547
+
+# Kerberos (krb5): not applicable. Its libraries are here because the curl library is built with them. Nothing uses them:
+# no program here speaks Kerberos by itself, and there is no configuration, ticket or key for it.
+#
+# In the server and its administration programs (KDC, kadmind, kdb5_util), which are not in the image:
+CVE-2018-5709
+CVE-2026-107708
+CVE-2026-131917
+CVE-2026-131918
+CVE-2026-137717
+CVE-2026-138338
+CVE-2026-144714
+CVE-2026-144715
+CVE-2026-144716
+# In what a service does with the Kerberos logins of others; no service here takes any:
+CVE-2026-107778
+CVE-2026-144713
+# In the RPC library (libgssrpc), which is not in the image:
+CVE-2024-26458
+# A memory leak within a Kerberos session, of which there is none:
+CVE-2024-26461
+
+# systemd: not applicable. It is in systemd-homed, the service for home folders. Of systemd the image has one library alone
+# (libsystemd0, which ps and coreutils need), and no service.
+CVE-2026-16742

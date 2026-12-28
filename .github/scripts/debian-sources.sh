@@ -1,6 +1,6 @@
 #!/bin/bash
-# debian-sources.sh IMAGE FILE.tar: the source of every Debian package in IMAGE, at the very version that is in it, as
-# one archive. It is attached to the release: the GPL and the LGPL ask whoever passes a program on to offer its source in
+# debian-sources.sh IMAGE FILE.tar: the source of every Debian package in IMAGE, at the very version that is in it, and
+# that of git, which image/Containerfile builds, as one archive. It is attached to the release: the GPL and the LGPL ask whoever passes a program on to offer its source in
 # the same place. The packages are in the image unchanged, so Debian's own source packages are that source.
 #
 # Which they are, the image says itself (/var/lib/dpkg/status.d). They come from snapshot.debian.org, which keeps every
@@ -10,6 +10,7 @@ set -euo pipefail
 die() { echo "debian-sources.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: debian-sources.sh IMAGE FILE.tar"
 image=$1 archive=$(realpath -m "$2")
+containerfile=$(cd "$(dirname "$0")/../.." && pwd)/image/Containerfile
 snapshot=https://snapshot.debian.org
 work=$(mktemp -d "${SCRATCH:-${TMPDIR:-/tmp}}/debian-sources.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -45,5 +46,10 @@ export work snapshot
 xargs -P 4 -L 1 bash -c 'fetch_source "$1" "$2" || exit 255' fetch_source < "$work/sources/SOURCES.txt" \
     || die "the source is not complete"
 [ "$(find "$work/sources" -mindepth 1 -maxdepth 1 -type d | wc -l)" = "$(wc -l < "$work/sources/SOURCES.txt")" ] || die "a source is missing"
+git=$(sed -n 's/^ARG GIT_VERSION=//p' "$containerfile") git_sha256=$(sed -n 's/^ARG GIT_SHA256=//p' "$containerfile")
+[ "$(podman run --rm --network none --entrypoint /usr/bin/git "$image" --version)" = "git version $git" ] || die "$image has another git than $git"
+mkdir "$work/sources/git_$git"
+fetch -o "$work/sources/git_$git/git-$git.tar.xz" "https://www.kernel.org/pub/software/scm/git/git-$git.tar.xz" || die "cannot fetch git $git"
+echo "$git_sha256  $work/sources/git_$git/git-$git.tar.xz" | sha256sum --quiet -c - || die "the source of git $git is damaged"
 tar -cf "$archive" -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner sources
-echo "$(wc -l < "$work/sources/SOURCES.txt") source packages, $(($(stat -c %s "$archive") >> 20)) MiB: $archive"
+echo "$(wc -l < "$work/sources/SOURCES.txt") source packages and git, $(($(stat -c %s "$archive") >> 20)) MiB: $archive"

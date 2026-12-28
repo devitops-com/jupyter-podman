@@ -10,6 +10,11 @@ arg() { sed -n "s/^ARG $1=//p" "$repo/image/Containerfile" | sed -n 1p; }
 tool() { sed -nE "s/^  $1: [^@]*:v?([^@]*)@.*/\1/p" "$repo/.github/workflows/$2" | sed -n 1p; }
 github() { gh api "repos/$1/releases/latest" --jq '[(.tag_name | sub("^(bun-)?v"; "")), .published_at[0:10]] | @tsv'; }
 npm() { curl -fsSL "https://registry.npmjs.org/$1" | jq -r '."dist-tags".latest as $v | [$v, .time[$v][0:10]] | @tsv'; }
+# git has no releases on GitHub: the newest archive where its project publishes them
+git_archive() {
+    curl -fsSL https://www.kernel.org/pub/software/scm/git/ | sed -nE 's/.*>git-([0-9.]+)\.tar\.xz<\/a> +([0-9A-Za-z-]+) .*/\1 \2/p' \
+        | sort -V | tail -1 | { read -r version date && printf '%s\t%s\n' "$version" "$(date -u -d "$date" +%F)"; }
+}
 # CPython: the newest of this minor version that python-build-standalone, where uv takes it from, has built
 cpython() {
     gh api repos/astral-sh/python-build-standalone/releases/latest --jq "[([.assets[].name
@@ -31,6 +36,7 @@ echo '| Pin | Here | Newest | Released | |'
 echo '| --- | --- | --- | --- | --- |'
 row uv "$(arg UV_VERSION)" github astral-sh/uv
 row CPython "$(arg PYTHON_VERSION)" cpython "$(arg PYTHON_VERSION)"
+row git "$(arg GIT_VERSION)" git_archive
 row Bun "$(arg BUN_VERSION)" github oven-sh/bun
 row OpenCode "$(arg OPENCODE_VERSION)" github anomalyco/opencode
 row Pi "$(arg PI_VERSION)" github earendil-works/pi

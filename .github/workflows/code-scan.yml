@@ -175,7 +175,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           podman run --rm -v "$PWD:/out" -e TRIVY_USERNAME -e TRIVY_PASSWORD "$TRIVY_IMAGE" image \
-            --scanners vuln --format json --output /out/trivy-image.json "$IMAGE_REF"
+            --scanners vuln --ignorefile /out/.trivyignore-image --format json --output /out/trivy-image.json "$IMAGE_REF"
           podman run --rm -v "$PWD:/out" "$TRIVY_IMAGE" convert --format sarif --output /out/trivy-image.sarif /out/trivy-image.json
           {
             echo "### The image of $RELEASE"; jq -r -f .github/scripts/fixable-findings.jq trivy-image.json

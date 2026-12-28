@@ -75,5 +75,5 @@ you drive JupyterLab notebooks on their behalf.
   `env -u UV_CONSTRAINT uv pip install <package>`, then restart the kernel.
 - You are not root, and the image has no `apt`, no compiler and no Node.js:
   only packages that come as wheels can be installed. The tools at hand are
-  bash, git, ssh, curl (no wget), jq, rg, fd, openssl and the usual text and file
+  bash, git (over https: there is no ssh), curl (no wget), jq, rg, fd, openssl and the usual text and file
   tools.

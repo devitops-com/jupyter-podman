@@ -143,8 +143,8 @@ jobs:
         # One scan (one vulnerability database download): all findings as SARIF for the Security tab; the fixable ones
         # (with a fixed version) as a table for the job summary and the release notes.
         run: |
-          podman run --rm -v "$SCRATCH:/scan" "$TRIVY_IMAGE" image --input /scan/image.tar --scanners vuln \
-            --format json --output /scan/trivy-image.json
+          podman run --rm -v "$SCRATCH:/scan" -v "$PWD/.trivyignore-image:/ignore:ro" "$TRIVY_IMAGE" image \
+            --input /scan/image.tar --scanners vuln --ignorefile /ignore --format json --output /scan/trivy-image.json
           podman run --rm -v "$SCRATCH:/scan" "$TRIVY_IMAGE" convert --format sarif \
             --output /scan/trivy-image.sarif /scan/trivy-image.json
           cp "$SCRATCH/trivy-image.sarif" .
@@ -295,7 +295,7 @@ jobs:
           | Installer | \`get.sh\`, for this release alone; it fetches \`install.tar.gz\` (\`install.sh\` and the unit template) from here |
           | Attestations | SLSA build provenance of the image and of \`get.sh\`, \`install.tar.gz\` and \`image.txt\`; an SPDX SBOM of the image (\`sbom.spdx.json\`, also attached) |
           | Bases | runtime \`$DISTROLESS_IMAGE@$DISTROLESS_BASE\`; build stages and tools from \`$DEBIAN_IMAGE@$DEBIAN_BASE\` |
-          | Licences | this repository: MIT; the parts of the image: [each its own]($blob/SECURITY.md#licences). \`debian-sources.tar\` is the source of the Debian packages in it |
+          | Licences | this repository: MIT; the parts of the image: [each its own]($blob/SECURITY.md#licences). \`debian-sources.tar\` is the source of the Debian packages and of git in it |
 
           Built, tested and scanned by [this workflow run]($run_url).
 

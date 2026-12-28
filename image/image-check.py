@@ -18,12 +18,12 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 SITE = "/opt/venv/lib/python3.14/site-packages"
-TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname jq less opencode openssl patch pi ps python "
-         "rg sed sh ssh tar unzip uv uvx which xz").split()
+TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname jq less opencode openssl pi ps python "
+         "rg sed sh tar unzip uv uvx which xz").split()
 # These do not know --version.
 OTHER_ARGS = {"awk": ["-W", "version"], "bzip2": ["--help"], "clear": ["-V"], "openssl": ["version"], "sh": ["-c", ":"],
-              "ssh": ["-V"], "unzip": ["-v"], "which": ["sh"]}
-ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx bun pip pip3 sudo su claude codex copilot".split()
+              "unzip": ["-v"], "which": ["sh"]}
+ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx bun pip pip3 ssh sudo su claude codex copilot".split()
 PACKAGES = ("ipykernel jupyter_ai jupyter_ai_acp_client jupyter_ai_runner.feed_client jupyter_ai_tools jupyter_change_feed "
             "jupyter_janitor jupyter_server_documents jupyter_server_mcp jupyterlab jupyterlab_git matplotlib.pyplot "
             "numpy plotly scipy.linalg").split()
@@ -36,7 +36,7 @@ COMMERCIAL_TERMS = re.compile(r"commercial terms of service|anthropic\.com/legal
 COMMERCIAL_BYTES = {b"CLAUDE_AGENT_SDK_VERSION": "Anthropic's Agent SDK", b"Anthropic PBC. All rights reserved": "Anthropic's code",
                     b"@github/copilot-linux": "GitHub Copilot CLI"}
 LICENSES = ("README.md bun/LICENSE.md cpython/LICENSE.cpython.txt jupyter-podman/LICENSE opencode/LICENSE opencode/THIRD-PARTY.txt "
-            "opencode/opentui/FFMPEG-SOURCE.md opencode/opentui/LICENSE-FFMPEG pi/LICENSE pi/THIRD-PARTY.txt "
+            "git/COPYING git/LGPL-2.1 opencode/opentui/FFMPEG-SOURCE.md opencode/opentui/LICENSE-FFMPEG pi/LICENSE pi/THIRD-PARTY.txt "
             "pi-acp/THIRD-PARTY.txt uv/LICENSE-MIT").split()
 # Python packages that come without their licence's text, and where it is (image/LICENSES.md).
 LICENSED_ELSEWHERE = {"fastmcp-slim": "/usr/share/common-licenses/Apache-2.0"}
@@ -140,6 +140,11 @@ for path in image_files:
 for path in ("/usr/bin", "/opt/venv/bin", "/opt/config", SITE):
     if os.access(path, os.W_OK):
         problems.append(f"{path} is writable for uid {os.getuid()}")
+
+# .trivyignore-image says that this version has them fixed.
+curl = subprocess.run(["curl", "--version"], capture_output=True, text=True).stdout.split()[1]
+if tuple(int(part) for part in curl.split(".")[:2]) < (8, 23):
+    problems.append(f"curl is {curl}, older than the 8.23 that .trivyignore-image counts on")
 
 with open(f"{SITE}/jupyter_server_documents/rooms/yroom_file_api.py") as f:
     if "upstream PR #295" not in f.read():

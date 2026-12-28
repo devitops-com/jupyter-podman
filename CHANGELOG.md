@@ -6,6 +6,17 @@ What changed in each version, newest first. A version vX.Y.Z is a git tag of thi
 Every version gets its entry in the commit that it is tagged on: `release.sh` does not tag a new version without one,
 and the release's notes are made of it.
 
+## v0.1.1 (2026-12-28)
+
+Fewer known vulnerabilities in the image.
+
+- `curl`, and its library that `git` uses, are version 8.23 from Debian's backports in place of 8.14. That fixes 39 known
+  vulnerabilities, both high ones among them.
+- `git` is 2.56.1, built from its project's release. It has six vulnerabilities fixed that Debian's still has, three of
+  them high. Without the XML library `expat`, five more high ones are gone; only pushing over WebDAV needed it.
+- The SSH client is gone, and with it the one critical vulnerability. `git` in the container works with https addresses;
+  for a repository with a `git@…` address, push and pull on the host. `patch` is gone too: nothing used it.
+
 ## v0.1.0 (2026-12-28)
 
 The first release: JupyterLab, driven by a coding agent, in a rootless container under systemd.

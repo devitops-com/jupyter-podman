@@ -7,6 +7,8 @@ This image is a collection of programs, each under its own licence:
   source of exactly these versions is attached, as `debian-sources.tar`, to the release that this image belongs to:
   https://github.com/devitops-com/jupyter-podman/releases (the release has the name of the image's tag, and of its label
   `org.opencontainers.image.version`).
+- git: `git/COPYING` (GPL-2.0) and `git/LGPL-2.1`, built from its project's release unchanged. The source is in
+  `debian-sources.tar` as well.
 - Python packages: `/opt/venv/lib/python3.14/site-packages/<package>.dist-info`. fastmcp-slim comes without its licence's
   text: it is the Apache License 2.0, `/usr/share/common-licenses/Apache-2.0`.
 - Everything else: the folders beside this file. `bun/LICENSE.md` also says where the source of Bun's LGPL parts is, which
