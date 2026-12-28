@@ -1,0 +1,175 @@
+# The jupyter-ai-runner image: JupyterLab with live collaboration, the Jupyter MCP server, this repository's server
+# extensions, and Claude Code, which drives the notebooks. Three stages, on the pattern of basalt-podman:
+#
+#   pyvenv    uv at one version, from astral.sh, the CPython 3.14 it manages, and the venv from uv.lock: every
+#             package at one version, by its hash. Claude Code comes with it: the program inside the wheel of
+#             claude-agent-sdk, so uv.lock pins that too, and the image holds it once
+#   toolbox   the command-line tools an agent and a terminal need, as files taken out of Debian's packages
+#   runtime   distroless (Debian's libc, libstdc++, OpenSSL, CA certificates, time zones), plus the two above
+#
+# Unlike Basalt's image this one has a shell, on purpose: a JupyterLab terminal is one, Claude Code does not start
+# its Bash tool without one, and `!command` in a notebook runs one. What it does not have: a system Python (the one
+# Python is the CPython 3.14 that uv manages), a package manager, a compiler, Perl, Node.js, pip, a setuid program,
+# or anything that runs as root.
+#
+# Nothing in the image is writable for the user it runs as, but for HOME and the mount points. Python packages that
+# the agent installs go to a venv in HOME, on top of the image's (entrypoint.sh).
+
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:latest
+
+# ---------------------------------------------------------------- pyvenv stage
+FROM ${DEBIAN_IMAGE} AS pyvenv
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# curl (and its CA certificates) to fetch uv; build-time only, this stage's packages stay out of the runtime image.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+# uv by Astral's own installer (https://astral.sh/uv), the one of this version: it holds the checksums of that release
+# and verifies what it downloads. UV_UNMANAGED_INSTALL: the program alone, into this folder; no shell profile is
+# touched, and uv does not update itself.
+ARG UV_VERSION=0.14.0
+RUN curl -fsSL --retry 3 "https://astral.sh/uv/${UV_VERSION}/install.sh" | env UV_UNMANAGED_INSTALL=/usr/local/bin sh \
+ && uv --version | grep -F "uv ${UV_VERSION} "
+
+ENV UV_PYTHON_INSTALL_DIR=/usr/local/python \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
+
+ARG PYTHON_VERSION=3.14.11
+RUN uv python install "${PYTHON_VERSION}"
+
+# The packages of others first: they change with uv.lock alone, so a change of this repository's code keeps them cached.
+WORKDIR /src
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-workspace --python "${PYTHON_VERSION}"
+
+# jupyter-server-documents 0.3.3 with the fix of its open PR #295. The script stops the build when the lines it
+# replaces are no longer there. Compiled again afterwards: the user of the image cannot write bytecode.
+COPY patches/ patches/
+RUN /opt/venv/bin/python patches/jsd295_hotfix.py \
+ && /opt/venv/bin/python -m compileall -q /opt/venv/lib/python3.14/site-packages/jupyter_server_documents/rooms
+
+COPY change_feed/ change_feed/
+COPY harness/ harness/
+COPY janitor/ janitor/
+# constraints.txt: uv does not see this venv's packages from the one in HOME, and would put the newest numpy over the
+# image's for anything that needs numpy. As constraints (UV_CONSTRAINT below) they keep the versions they have here.
+RUN uv sync --locked --no-dev --no-editable --python "${PYTHON_VERSION}" \
+ && uv export --frozen --no-dev --no-emit-workspace --no-hashes --no-header --no-annotate > /opt/venv/constraints.txt
+
+# Notebooks run on the venv in HOME, which sees every package of this one and takes new ones.
+COPY config/kernel.json /opt/venv/share/jupyter/kernels/python3/kernel.json
+
+# The CPython that uv manages ships pip, which would install past both venvs; scanners also report what it vendors.
+RUN set -eux; \
+    for d in /usr/local/python/cpython-*/; do \
+        [ -L "${d%/}" ] && continue; \
+        rm -rf "$d"lib/python3.*/site-packages/pip "$d"lib/python3.*/site-packages/pip-*.dist-info \
+               "$d"lib/python3.*/ensurepip/_bundled "$d"bin/pip "$d"bin/pip3 "$d"bin/pip3.*; \
+    done; \
+    ! /opt/venv/bin/python -c "import pip" 2> /dev/null
+
+# ---------------------------------------------------------------- toolbox stage
+FROM ${DISTROLESS_IMAGE} AS distroless
+
+FROM ${DEBIAN_IMAGE} AS toolbox
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+COPY --from=distroless /var/lib/dpkg/status.d/ /tmp/distroless/
+
+# apt works out what these tools need beyond what distroless holds: it is shown distroless's own package list as the
+# installed one (without the dependencies distroless leaves out itself). The packages are unpacked, never installed,
+# so no maintainer script runs; what those would have set up and is needed here is made by hand below. Each one's
+# record goes to /var/lib/dpkg/status.d, where distroless keeps its own and where scanners look for them.
+#
+# /opt/config/migrated: without this marker every `jupyter` command, once there is an ~/.ipython, looks for files of
+# IPython 3 to move and then writes the marker itself, into a folder that is read-only here, and fails.
+#
+# Left out although git asks for it: Perl, for git's mail, Subversion and similar commands; 60 MB nothing here calls.
+ARG TOOLS="bash bzip2 coreutils curl dash debianutils diffutils file findutils git grep gzip hostname jq less libc-bin \
+mawk ncurses-base ncurses-bin openssh-client openssl patch procps sed tar unzip xz-utils"
+ARG WITHOUT="git-man init-system-helpers libgdbm-compat4t64 libgdbm6t64 liberror-perl libperl5.40 perl perl-base \
+perl-modules-5.40"
+RUN set -eu; \
+    mkdir -p /tmp/debs /rootfs/var/lib/dpkg/status.d; \
+    for record in /tmp/distroless/*; do \
+        case "$record" in *.md5sums) continue ;; esac; \
+        sed -E -e '/^$/d' -e '/^(Pre-Depends|Depends|Recommends|Suggests|Breaks|Conflicts):/d' \
+            -e 's/^(Package: .*)$/\1\nStatus: install ok installed/' "$record"; \
+        echo; \
+    done > /tmp/status; \
+    apt-get update; \
+    read -r -a tools <<< "$TOOLS"; \
+    apt-get -o Dir::State::status=/tmp/status -o pkgCacheGen::Essential=none -o Dir::Cache::archives=/tmp/debs \
+        install -y --no-install-recommends --download-only "${tools[@]}"; \
+    for deb in /tmp/debs/*.deb; do \
+        name=$(dpkg-deb -f "$deb" Package); version=$(dpkg-deb -f "$deb" Version); \
+        case " $WITHOUT " in *" $name "*) echo "left out: $name"; continue ;; esac; \
+        if grep -qsxF "Version: $version" "/tmp/distroless/$name"; then continue; fi; \
+        echo "unpacked: $name $version"; \
+        dpkg-deb -x "$deb" /rootfs; \
+        dpkg-deb -f "$deb" > "/rootfs/var/lib/dpkg/status.d/$name"; \
+        dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./md5sums > "/rootfs/var/lib/dpkg/status.d/$name.md5sums"; \
+    done; \
+    rm -rf /rootfs/usr/share/doc /rootfs/usr/share/man /rootfs/usr/share/info /rootfs/usr/share/locale \
+           /rootfs/usr/share/lintian /rootfs/usr/share/bash-completion; \
+    find /rootfs -xdev -type f -perm /6000 -exec chmod ug-s {} +; \
+    ln -s mawk /rootfs/usr/bin/awk; \
+    ln -s which.debianutils /rootfs/usr/bin/which; \
+    mkdir -p /rootfs/usr/local/bin; \
+    ln -s /opt/venv/lib/python3.14/site-packages/claude_agent_sdk/_bundled/claude /rootfs/usr/local/bin/claude; \
+    mkdir -p /rootfs/home/jupyter /rootfs/work /rootfs/data /rootfs/claude-state; \
+    chmod 1777 /rootfs/home/jupyter /rootfs/work /rootfs/data /rootfs/claude-state; \
+    mkdir -p /rootfs/opt/config; \
+    echo "nothing to migrate" > /rootfs/opt/config/migrated
+
+# ---------------------------------------------------------------- runtime stage
+FROM ${DISTROLESS_IMAGE} AS runtime
+
+COPY --from=toolbox /rootfs/ /
+
+# The venv and the CPython it points at, at the paths they were built at: the venv names those absolutely.
+COPY --from=pyvenv /usr/local/python /usr/local/python
+COPY --from=pyvenv /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
+COPY --from=pyvenv /opt/venv /opt/venv
+
+# HOME is mode 1777, so the container can run as the host user's id, whatever that id is. The runtime directory is not
+# in /data: what it holds (the files by which the MCP proxy finds the server) describes processes, and must end with them.
+ENV HOME=/home/jupyter \
+    VIRTUAL_ENV=/home/jupyter/.venv \
+    PATH=/home/jupyter/.venv/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
+    SHELL=/bin/bash \
+    LANG=C.UTF-8 \
+    UV_PYTHON_INSTALL_DIR=/usr/local/python \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_LINK_MODE=copy \
+    UV_CONSTRAINT=/opt/venv/constraints.txt \
+    JUPYTER_CONFIG_DIR=/opt/config \
+    JUPYTER_DATA_DIR=/data \
+    JUPYTER_RUNTIME_DIR=/tmp/jupyter-runtime \
+    JUPYTER_CHANGE_FEED_SOCKET=/tmp/jupyter-ai-runner-feed.sock \
+    DISABLE_AUTOUPDATER=1
+
+COPY config/ /opt/config/
+COPY --chmod=0755 image/entrypoint.sh image/health.sh /opt/
+
+# This image, checked (image-check.py), as the user it runs as. It leaves nothing behind: what the programs it starts
+# write to HOME would be nobody's files there, in the way of the host user's id.
+USER 65534:65534
+RUN --mount=type=bind,source=image/image-check.py,target=/image-check.py \
+    --mount=type=tmpfs,target=/home/jupyter --mount=type=tmpfs,target=/tmp \
+    ["/opt/venv/bin/python", "-I", "/image-check.py"]
+
+# Not root by default: a plain `podman run` gets nobody; the systemd unit runs it as the host user's id
+# (UserNS=keep-id), so the files in the mounted folders stay the user's own.
+WORKDIR /work
+EXPOSE 8888
+ENTRYPOINT ["/opt/entrypoint.sh"]

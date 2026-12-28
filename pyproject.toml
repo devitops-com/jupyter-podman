@@ -1,0 +1,35 @@
+# The Python side of the image: what the server, the kernels and the agent's SDK need. uv.lock pins every package,
+# these and what they depend on, with its hashes; the image installs exactly that (uv sync --locked).
+[project]
+name = "jupyter-podman"
+version = "0.0.0"
+description = "JupyterLab, driven by an agent: the packages of the container image"
+requires-python = "==3.14.*"
+dependencies = [
+    "jupyter-ai==3.3.0",
+    "jupyter-server-documents==0.3.3",
+    "jupyterlab-notebook-awareness==0.2.0",
+    "jupyterlab-git==0.55.0",
+    # The SDK's wheel carries the Claude Code program itself; the image has no other copy of it.
+    "claude-agent-sdk==0.2.205",
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "matplotlib==3.11.2",
+    "plotly==7.3.0",
+    # This repository's own packages.
+    "jupyter-ai-runner",
+    "jupyter-change-feed",
+    "jupyter-janitor",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+
+[tool.uv.workspace]
+members = ["change_feed", "harness", "janitor"]
+
+[tool.uv.sources]
+jupyter-ai-runner = { workspace = true }
+jupyter-change-feed = { workspace = true }
+jupyter-janitor = { workspace = true }

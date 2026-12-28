@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "jupyter": {
+      "type": "stdio",
+      "command": "/opt/venv/bin/jupyter-server-mcp-proxy",
+      "args": [],
+      "env": {
+        "JUPYTER_RUNTIME_DIR": "/tmp/jupyter-runtime"
+      }
+    }
+  },
+  "projects": {
+    "/work": {
+      "hasTrustDialogAccepted": true
+    }
+  }
+}

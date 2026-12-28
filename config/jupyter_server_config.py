@@ -3,16 +3,32 @@
 Loaded via JUPYTER_CONFIG_DIR=/opt/config. Enables the server extensions this
 workflow needs and points the server at the mounted workspace.
 """
+import hashlib
+import hmac
 import os
 
 c = get_config()  # noqa: F821  (provided by Jupyter)
 
 # --- server basics ---------------------------------------------------------
-c.ServerApp.ip = "0.0.0.0"
+c.ServerApp.ip = "0.0.0.0"  # of the container; the systemd unit publishes the port (install.sh --listen)
 c.ServerApp.port = int(os.environ.get("PORT", "8888"))
+# A port that is taken is an error. The next one, which Jupyter would take, is
+# not the one that is published and checked.
+c.ServerApp.port_retries = 0
 c.ServerApp.open_browser = False
-c.ServerApp.allow_root = True
-c.ServerApp.token = os.environ.get("JUPYTER_TOKEN", "")
+# The token: a mounted file (the systemd unit), else JUPYTER_TOKEN, else none.
+if os.environ.get("JUPYTER_TOKEN_FILE"):
+    with open(os.environ["JUPYTER_TOKEN_FILE"]) as _token_file:
+        _token = _token_file.readline().strip()
+    if not _token:  # an empty token would mean: open to everyone
+        raise SystemExit(f"the first line of {os.environ['JUPYTER_TOKEN_FILE']} is empty: no token")
+else:
+    _token = os.environ.get("JUPYTER_TOKEN", "")
+c.ServerApp.token = _token
+# Without a token the server answers to localhost alone, whoever can connect to
+# it. Otherwise a web page could: one whose name is made to point at this machine
+# (DNS rebinding) counts as the server's own page, and may open a terminal.
+c.ServerApp.allow_remote_access = bool(_token)
 c.ServerApp.root_dir = os.environ.get("WORK_DIR", "/work")
 
 # --- server extensions -----------------------------------------------------
@@ -50,10 +66,36 @@ if os.environ.get("JUPYTER_CERTFILE"):
 # — inside the container fs, ephemeral with --rm. That is why themes and other
 # settings survived plain reloads (server process keeps the file) but vanished
 # on every container restart. Point it at the persisted data dir instead.
-_lab_settings_dir = os.environ.get("LAB_USER_SETTINGS_DIR", "/data/lab-user-settings")
-os.makedirs(_lab_settings_dir, exist_ok=True)
+# The same goes for the workspaces (which tabs are open), and the config dir is
+# read-only for the user of this container, so saving one there would fail.
+_data_dir = os.environ.get("JUPYTER_DATA_DIR", "/data")
+_lab_settings_dir = os.environ.get("LAB_USER_SETTINGS_DIR", f"{_data_dir}/lab-user-settings")
+_lab_workspaces_dir = f"{_data_dir}/lab-workspaces"
+for _dir in (_lab_settings_dir, _lab_workspaces_dir):
+    os.makedirs(_dir, exist_ok=True)
 c.LabApp.user_settings_dir = _lab_settings_dir
 c.LabServerApp.user_settings_dir = _lab_settings_dir
+c.LabApp.workspaces_dir = _lab_workspaces_dir
+c.LabServerApp.workspaces_dir = _lab_workspaces_dir
+
+# A browser stays logged in across restarts, for as long as the token is the
+# same: the key that signs the login cookies is made of a random one, kept in the
+# data dir, and the token. Jupyter's own does not know the token: a browser that
+# was let in once, with an old token or none, would stay in for a month.
+_key_file = f"{_data_dir}/login-key"
+if not os.path.exists(_key_file):
+    with open(os.open(_key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as _f:
+        _f.write(os.urandom(32))
+with open(_key_file, "rb") as _f:
+    c.ServerApp.cookie_secret = hmac.new(_f.read(), _token.encode(), hashlib.sha256).digest()
+
+# --- live documents stay connected to their kernels ---------------------------
+# jupyter-server-documents 0.3.3 frees the room of a notebook that no tab shows
+# (after 1 to 6 minutes), and with it the room's connection to the kernel. Opened
+# again, the notebook looks alive and refuses every Run; and what a cell that is
+# still running prints is lost. So never: a room costs its notebook's size in
+# memory, until the container stops.
+c.YRoomManager.auto_free_interval = 10**9
 
 # --- JupyterLab terminals start a Claude Code session ------------------------
 # The Launcher's Terminal button is the "talk to the agent" button: every

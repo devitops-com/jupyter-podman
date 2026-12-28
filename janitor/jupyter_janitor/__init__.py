@@ -6,15 +6,15 @@ wedged room could historically only be cleared by restarting the server
 process (losing every terminal with it). This extension adds the missing
 operational levers:
 
-    GET  /api/janitor/                 list document rooms (id, path, clients)
-    POST /api/janitor/rooms/<id>/free  graceful free of one room (stop + save)
+    GET  /api/janitor/                 list document rooms (id, path, unsaved)
+    POST /api/janitor/rooms/<id>/free  graceful free of one room (save + stop, kernel reconnected)
     POST /api/janitor/rooms/free-all   free every document room
 
 Sessions and kernels keep using the standard /api/sessions and /api/kernels
 routes; this extension covers only what JSD does not expose.
 
-POST routes enforce the cookie/X-XSRFToken pair themselves — the server binds
-0.0.0.0, so on untrusted networks run with JUPYTER_TOKEN and/or TLS=1.
+Every route asks for the server's login, and a POST from a browser session for
+the X-XSRFToken header as well, as Jupyter Server's own API does.
 
 Enable it with::
 

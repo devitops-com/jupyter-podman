@@ -6,22 +6,24 @@ full Jupyter lifecycle* (create → fill → execute → inspect); the researche
 *watches the live notebook* and can *take over at any time*; and the agent *stays
 in sync with the researcher's changes*.
 
-Everything is built with **uv** (astral.sh) on **Python 3.14**. Node 22 runs the
-**Claude Code CLI**, which the researcher starts from a **terminal inside the
-JupyterLab web session** — the container terminal itself stays a log console.
+The image is **distroless**, runs **without root**, and has one Python: the
+**CPython 3.14** that **uv** (astral.sh) installs and manages ([the image](#the-image)).
+**systemd** brings it up, at boot too, with your folders mounted. The researcher
+starts the **Claude Code CLI** from a **terminal inside the JupyterLab web
+session**; the server's log is in the journal.
 The model backend is the **basalt** proxy (qwen4), passed in at run time — never
 baked into the image.
 
 ## Architecture
 
 ```
-  container terminal                browser :8888
+  systemd --user                    browser :8888
   ┌──────────────────────┐         ┌───────────────────────────────────┐
-  │ JupyterLab log       │         │ JupyterLab                        │
-  │ console (server +    │         │  · researcher watches / edits /   │
-  │ MCP logs stream here)│         │    runs notebooks live            │
-  └──────────────────────┘         │  · Launcher → Terminal opens a    │
-                                   │    web terminal that auto-starts  │
+  │ jupyter-ai-runner    │         │ JupyterLab                        │
+  │ (Quadlet): container │         │  · researcher watches / edits /   │
+  │ + your mounts; log   │         │    runs notebooks live            │
+  │ in the journal       │         │  · Launcher → Terminal opens a    │
+  └──────────────────────┘         │    web terminal that auto-starts  │
                                    │    the Claude Code TUI (agent)    │
                                    └───────────────┬───────────────────┘
                                                    │ MCP (stdio proxy)
@@ -39,12 +41,12 @@ Layers:
    its `jupyter_server_mcp.tools` entry point) + `jupyter_server_documents` (JSD
    RTC / live YDoc rooms) + `jupyterlab_notebook_awareness`. The agent gets MCP
    tools to create, edit, run, and read notebooks.
-2. **Claude Code, started from the web session** — the container terminal is the
-   JupyterLab **log console**; the agent lives in a **JupyterLab terminal**.
+2. **Claude Code, started from the web session** — the agent lives in a
+   **JupyterLab terminal**.
    Every terminal is wired (`config/jupyter_server_config.py` →
    `terminado_settings.shell_command`) to `config/claude-shell.sh`, which starts
    a bare `claude` in `/work`: the `jupyter` MCP server loads from **user-scope
-   config** (registered at image build with `claude mcp add --scope user`, so no
+   config** (`config/claude.json`, merged into `~/.claude.json` at startup, so no
    CLI flags and no approval prompt are needed), and the Jupyter tools are
    **pre-approved** via a `mcp__jupyter` allow rule merged into the copied
    `~/.claude/settings.json` at startup. When `claude` exits (`/exit`), the
@@ -72,41 +74,105 @@ Layers:
 ## Build & run
 
 ```bash
-cd container
-./build.sh          # podman build -t jupyter-ai-runner:latest -f Containerfile .
-
-# basalt backend comes from the host env (token is never baked in):
-export ANTHROPIC_BASE_URL=http://10.10.0.9:8080
-export ANTHROPIC_AUTH_TOKEN=...        # from this session's environment
-export ANTHROPIC_MODEL=qwen4
-./run.sh            # podman run -it --network=host ... → log console + JupyterLab
+./build.sh            # localhost/jupyter-ai-runner:latest, from image/Containerfile
+tests/image.sh        # does the image work?              (seconds; no network, own folders)
+tests/unit.sh         # does systemd bring it up?         (seconds; leaves an installation alone)
+./install.sh --now    # write the systemd unit, start it, and wait until it is up
 ```
 
-Then:
-- The container terminal streams **JupyterLab's logs** — it is the log console.
-- Open **http://localhost:8888** → JupyterLab (watch / edit / run notebooks).
-- **Launcher → Terminal** opens a web terminal that starts a **Claude Code
-  session** automatically. Talk to the agent:
+`install.sh` prints the address and where the token is; open
+`http://localhost:8888/lab?token=<token>` once per browser. After that:
+
+| | |
+|---|---|
+| Log | `journalctl --user -u jupyter-ai-runner -f` |
+| Stop, start, restart | `systemctl --user stop jupyter-ai-runner` (`start`, `restart`) |
+| After a rebuild | `./install.sh --now` (it keeps the options of the last install) |
+| Remove | `systemctl --user stop jupyter-ai-runner`, then delete `~/.config/containers/systemd/jupyter-ai-runner.container` and run `systemctl --user daemon-reload` |
+
+### Your folders
+
+systemd starts the container with them mounted. A folder on a disk or share of its
+own is waited for: `install.sh` notes the mount point, and the service tries again
+every 10 seconds until something is mounted there.
+
+| In the container | On the host | Option |
+|---|---|---|
+| `/work`, the notebooks | `./work` | `--work-dir DIR` |
+| `/data`, JupyterLab's settings and databases | `./data` | `--data-dir DIR` |
+| `/claude-state`, transcripts, history, plugins | `./claude-data` | `--state-dir DIR` |
+| Claude Code's settings, read-only | `~/.claude-basalt/settings.json` | `--claude-config DIR` |
+| anything else | your choice | `--mount SRC[:DST][:ro]`, repeatable |
+
+```bash
+./install.sh --now --mount ~/git/my-project --mount /mnt/measurements:/work/measurements:ro
+```
+
+Without a target a folder appears under `/work` by its own name, so JupyterLab
+shows it. `./install.sh --help` lists every option.
+
+### Talk to the agent
+
+- Open JupyterLab, then **Launcher → Terminal**: a web terminal that starts a
+  **Claude Code session** by itself.
   > *Write a notebook that simulates a point charge between two plates … and
   > draw its motion in 3D.*
-- Or start the agent from the host shell:
-  `podman exec -it -w /work jupyter-ai-runner claude`
+- Or from the host's shell: `podman exec -it -w /work jupyter-ai-runner claude`
 - Inside `claude`, type `/exit` to drop that terminal to a plain bash shell.
+- The model server, its token and the model come from the `env` block of
+  `~/.claude-basalt/settings.json`, as for a Claude Code session on the host.
 
 The agent creates the notebook, fills cells, runs them through the kernel, reads
 outputs (including plots via `read_cell_image`), and you watch it happen live.
 Edit a cell yourself any time — the agent re-reads the notebook before it next
 edits or runs, and JupyterLab's CRDT merge keeps both views consistent.
 
+## The image
+
+Three build stages, on the pattern of
+[basalt-podman](https://github.com/devitops-com/basalt-podman):
+
+| Stage | What it makes |
+|---|---|
+| `pyvenv` | uv at one version by Astral's installer (astral.sh), the CPython 3.14 it manages, and `/opt/venv` from `uv.lock`: every package at one version, by its hash. Claude Code is among them: the program inside the `claude-agent-sdk` wheel |
+| `toolbox` | bash, git, curl, jq, openssl and the usual text and file tools, as files out of Debian's packages, with the package records that vulnerability scanners read |
+| runtime | `gcr.io/distroless/cc-debian13`, plus the two above |
+
+- **It has a shell, on purpose.** A JupyterLab terminal is one, Claude Code needs
+  one for its Bash tool, and `!command` in a notebook runs one. It has **no**
+  system Python, package manager, compiler, Perl, Node.js, pip or setuid program.
+- **It does not run as root.** The unit runs it as your own user id
+  (`UserNS=keep-id`), without capabilities, so what it writes to your folders is
+  yours. A plain `podman run` gets `nobody`.
+- **The image's packages are read-only.** Notebooks and terminals run on a second
+  venv, `~/.venv`, which sees all of them and takes new ones:
+  `uv pip install <package>`, or `!uv pip install <package>` in a notebook. What
+  was added ends with the container, and has to come as a wheel: there is no
+  compiler. Packages that are in the image keep the image's version; for another one,
+  `env -u UV_CONSTRAINT uv pip install <package>`. To keep a package, add it to `pyproject.toml`, run `uv lock`, rebuild.
+- **Updates:** `uv lock --upgrade-package <name>` for a Python package or, with
+  `claude-agent-sdk`, Claude Code; `PULL=newer ./build.sh --no-cache` for Debian's
+  and distroless's fixes.
+
+The build ends with `image/image-check.py`, which runs inside the finished image
+and stops the build when something is missing, or there that should not be.
+
 ## Layout
 
 ```
-container/
-├── Containerfile          # python:3.14 + Node 22 + uv + jq + the stack
-├── build.sh / run.sh      # podman build / run
-├── entrypoint.sh          # JupyterLab log console + Claude config wiring
+.
+├── image/
+│   ├── Containerfile      # the three stages
+│   ├── entrypoint.sh      # Claude config wiring, then JupyterLab until it is stopped
+│   ├── health.sh          # the unit's health checks
+│   └── image-check.py     # the image checks itself at the end of the build
+├── pyproject.toml, uv.lock   # the Python packages, Claude Code included
+├── build.sh               # podman build
+├── install.sh             # the systemd unit, from quadlet/jupyter-ai-runner.container.in
 ├── config/
 │   ├── jupyter_server_config.py   # extensions + terminal shell_command
+│   ├── kernel.json                # notebooks run on ~/.venv
+│   ├── claude.json                # MCP server + workspace trust → ~/.claude.json
 │   ├── claude-shell.sh            # terminal shell: starts claude → falls back to bash
 │   └── AGENTS.md                  # workspace instructions → ~/.claude/CLAUDE.md
 ├── change_feed/           # (optional) YDoc observer → unix-socket push feed
@@ -118,6 +184,8 @@ container/
 ├── patches/               # build-time hotfixes for pinned upstream bugs
 │   └── jsd295_hotfix.py   # jupyter-server-documents PR #295 hunks (issue #268)
 ├── tests/
+│   ├── image.sh           # the running image: user, notebooks, agent, stop
+│   ├── unit.sh            # the systemd unit: mounts, token, health, restart
 │   ├── test_harness_connect.py / test_feed_latency.py   # optional-harness tests
 │   └── browser/           # Playwright headless-browser feature tests (below)
 └── work/                  # mounted workspace (your notebooks)
@@ -133,8 +201,8 @@ after a restart, executed output that never mirrors back to the `.ipynb` on
 disk.
 
 ```bash
-cd container/tests/browser
-./run.sh                # suite against http://localhost:8888 (pass a URL as $1)
+cd tests/browser
+./run.sh                # suite against http://localhost:8888 (pass a URL as $1), with install.sh's token
 ./run.sh --explore      # dump DOM selector candidates + screenshots, no asserts
 ```
 
@@ -170,58 +238,59 @@ adds the missing levers:
 | Route | Purpose |
 |---|---|
 | `GET /api/janitor/` | list document rooms (id, resolved path) |
-| `POST /api/janitor/rooms/<id>/free` | graceful free of one room (stop + save + pop) |
+| `POST /api/janitor/rooms/<id>/free` | graceful free of one room (save + stop); its kernel is connected to the new one. 409: the document cannot be saved, and is kept |
 | `POST /api/janitor/rooms/free-all` | free every document room |
 
 Sessions and kernels stay on the standard `/api/sessions` and `/api/kernels`
 routes. Freeing goes through JSD's own `delete_room`, so connected tabs get
 their websockets closed (1001) and reconnect to a fresh room — which is also
 how the stale-execution-marker wedge (upstream draft #10) clears without a
-restart. POSTs enforce the cookie/`X-XSRFToken` pair; on untrusted networks
-run with `JUPYTER_TOKEN` and/or `TLS=1`.
+restart. Every route asks for JupyterLab's login, and a POST from a browser session
+also for the `X-XSRFToken` header.
 
 ## Notes & knobs
 
-- **Networking:** `run.sh` uses `--network=host`. The basalt backend is exposed
-  on the host via rootlessport (`10.10.0.9:8080`), and rootless *bridge* NAT
-  cannot hairpin to a host-exposed port — a bridged container gets "connection
-  refused" reaching the model backend. Host networking lets the container reach
-  basalt as the host does; JupyterLab then binds host `:8888` directly. (If your
-  backend is reachable on the bridge network instead, you can drop `--network=host`
-  and use `-p 8888:8888`.)
-- **Claude config (copy-at-startup, isolated):** `run.sh` bind-mounts
-  `${HOME}/.claude-basalt` **read-only** at `/opt/host-claude-config`, and
-  `entrypoint.sh` copies `settings.json` into a *fresh container-local* `~/.claude`
-  (the container runs as root, so its home is `/root`) and merges one addition
+- **Networking:** the container has a network of its own, with access to the
+  internet, and JupyterLab is published on `127.0.0.1:8888` (`--listen ADDR:PORT`).
+  Nothing else of the host is in reach over it: not its loopback services, not the
+  desktop's X11 socket. The MCP server on port 3001, which knows no token, stays
+  inside.
+- **A model server on this machine** (Basalt) is `host.containers.internal` for the
+  container. The entrypoint puts that in place of the host's address in the copied
+  `settings.json`, so the host's file stays as it is. The server has to listen on
+  more than the host's loopback.
+- **Claude config (copy-at-startup, isolated):** the unit mounts
+  `~/.claude-basalt/settings.json`, that one file, **read-only**, and
+  `entrypoint.sh` copies `settings.json` into the container's own `~/.claude`
+  (`/home/jupyter/.claude`) and merges one addition
   into the copy: `permissions.allow += ["mcp__jupyter"]`, pre-approving the
   Jupyter tools for bare-`claude` starts (a web terminal can't pass
   `--allowedTools`). The agent inherits all your host Claude Code settings that
   matter — model, `modelSettings`, `theme`, `statusLine`, and the whole `env`
   block (base URL, model aliases, and the auth token) — but the host dir is
   **never written to**, so it cannot corrupt the live host session that uses the
-  same dir as `CLAUDE_CONFIG_DIR`. Runtime state (sessions, `history.jsonl`) is
-  created fresh inside the container and vanishes with `--rm`; `~/.claude.json`
-  carries only the build-time MCP registration. The host `plugins/` dir is
+  same dir as `CLAUDE_CONFIG_DIR`. The copy, auth token included, lies in
+  `claude-data/` on the host, readable by you alone. The host `plugins/` dir is
   **not** copied (its `installed_plugins.json` holds host-absolute paths);
   plugins are installed fresh from the mounted repos below instead. Workspace
   instructions are copied to `~/.claude/CLAUDE.md` (user scope, container-local —
   keeps the mounted `/work` volume clean). Nothing secret is baked into an image
   layer.
 - **Agent startup (MCP + permissions, no flags):** the `jupyter` MCP stdio
-  server is registered at **user scope** at image build
-  (`claude mcp add --scope user jupyter -- /opt/venv/bin/jupyter-server-mcp-proxy`),
-  so any bare `claude` — in a JupyterLab terminal, via `podman exec`, anywhere —
+  server (`/opt/venv/bin/jupyter-server-mcp-proxy`) is registered at **user
+  scope**: the entrypoint merges `config/claude.json` into `~/.claude.json` on
+  every start, so any bare `claude` — in a JupyterLab terminal, via `podman exec`, anywhere —
   loads it with no approval prompt (user-scope servers are never gated; only
   project `.mcp.json` servers prompt). The proxy auto-discovers the running
   JupyterLab via the shared runtime dir. Tool permissions come from the
   settings merge above — allow rules in **user** settings work exactly like
-  `--allowedTools` and are not gated by workspace trust. The entrypoint also
-  pre-seeds `projects["/work"].hasTrustDialogAccepted` in `~/.claude.json`, so
+  `--allowedTools` and are not gated by workspace trust. The same merge
+  sets `projects["/work"].hasTrustDialogAccepted`, so
   the first session never sees the folder-trust dialog — that dialog would
   otherwise keep the status line blank and hold back settings-file hooks until
   accepted.
-- **Statusline + worktrees plugin:** `run.sh` also bind-mounts two host repos
-  read-only — `~/git/claude-statusline` → `/opt/claude-statusline` (the
+- **Statusline + worktrees plugin:** `install.sh` also mounts two host repos
+  read-only, where they exist — `~/git/claude-statusline` → `/opt/claude-statusline` (the
   `statusline.sh` script and the `worktrees` plugin marketplace) and
   `~/git/bash-git-prompt` → `/opt/bash-git-prompt` (`gitstatus.sh`, which
   `statusline.sh` calls for its git/branch section). The entrypoint wires them
@@ -241,7 +310,7 @@ run with `JUPYTER_TOKEN` and/or `TLS=1`.
   Terminal button itself is the Claude-session button. The web-terminal feature
   needs `jupyter_server_terminals`, which the stack already includes.
 - **Internet:** the container has full egress; the agent may use `WebFetch`,
-  `curl`, `pip`/`uv`/`npm`. Server-side `WebSearch` via basalt may be
+  `curl` and `uv pip install`. Server-side `WebSearch` via basalt may be
   unavailable, so the workspace instructions steer the agent to `WebFetch`/`curl`.
 - **Permissions:** the Jupyter server's tools (create/edit/run/read notebooks)
   are pre-approved via the settings merge — this container is trusted and driving
@@ -251,10 +320,13 @@ run with `JUPYTER_TOKEN` and/or `TLS=1`.
   command-toolkit extension); the notebook tools themselves use the server API
   and need no browser. The optional SDK harness defaults to
   `PERMISSION_MODE=acceptEdits`.
-- **Auth token:** passed at `podman run` time (`ANTHROPIC_AUTH_TOKEN`), never in
-  an image layer.
-- **Jupyter token:** set `JUPYTER_TOKEN` for anything beyond a trusted host; the
-  default is an open server on `0.0.0.0:8888`.
+- **Auth token:** the model server's token is in the host's `settings.json`, never
+  in an image layer, the unit or a process list.
+- **Jupyter token:** `install.sh` makes one on the first install, in
+  `~/.config/jupyter-ai-runner/token`, readable by you alone. A browser that has
+  logged in stays so across restarts, until the token changes. `--no-token` leaves
+  JupyterLab open to every user of this machine, with a shell and the agent's
+  credentials; it then answers to `localhost` alone.
 - **Browse via `localhost`, not the LAN IP:** running a cell in JupyterLab goes
   through the JSD frontend extension, which calls `crypto.randomUUID()`
   *unguarded* — and that API only exists in a **secure context**. On
@@ -265,22 +337,22 @@ run with `JUPYTER_TOKEN` and/or `TLS=1`.
   (`ssh -L 8888:localhost:8888 <host>`) or put TLS in front of the server.
   Related: after a **kernel restart**, re-run definition cells first — kernel
   state is wiped, so later cells `NameError` until their dependencies re-execute.
-- **TLS knob (`TLS=1 ./run.sh`):** serves https with a self-signed cert
+- **TLS (`./install.sh --tls`):** serves https with a self-signed cert
   generated at container startup. The browser warns, but https is a *secure
   context* — which the JSD frontend requires (unguarded `crypto.randomUUID`) —
   so LAN-IP browsing stops breaking cell execution (upstream draft #3).
   `localhost` stays the zero-config http path.
-- **Persisted Jupyter data dir:** `run.sh` mounts `container/data` at `/data`
-  and sets `JUPYTER_DATA_DIR`, so JupyterLab settings, workspaces, and the
-  runtime files survive container restarts — with `--rm` they were wiped every
-  time. `data/` is git-ignored. Note that this covers server-side state only
-  (fileid DB, secrets, runtime files): JupyterLab UI settings and workspaces
-  live in the browser's localStorage, keyed by origin, so keep the origin
-  stable (http vs https is a different origin) or they will appear lost.
-- **Persisted claude state:** `run.sh` mounts `container/claude-data` at
+- **Persisted Jupyter data dir:** `data/` is `/data`, so
+  JupyterLab settings, workspaces (which tabs are open), the file id database and
+  the login cookie key survive container restarts. The runtime files do not:
+  they describe processes, and those of a dead server mislead the next one.
+  `data/` is git-ignored.
+- **Stopping:** on `systemctl --user stop` the server first saves the open
+  notebooks and stops the kernels; the container ends after that (at most 60 s).
+- **Persisted claude state:** `claude-data/` is
   `/claude-state`; the entrypoint symlinks `~/.claude` and `~/.claude.json`
   into it, so onboarding/configuration state, history, and the agent's
   conversation transcripts survive container restarts (they used to reset,
-  re-asking the setup questions every time). `settings.json` and `CLAUDE.md`
-  are still re-copied from the host mount at startup (host is source of
-  truth). `claude-data/` is git-ignored.
+  re-asking the setup questions every time). Written anew on every start:
+  `settings.json` (from the host's) and `CLAUDE.md` (from `config/AGENTS.md`).
+  `claude-data/` is git-ignored.

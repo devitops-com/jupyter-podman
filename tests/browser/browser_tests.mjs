@@ -10,6 +10,7 @@
 // Usage:   node browser_tests.mjs [--explore]
 // Env:     URL       (default http://localhost:8888)
 //          WORK_DIR  host work dir (default ../../work)
+//          TOKEN     the server's token, where it asks for one
 //
 // Scenarios:
 //   S1 load-health        page loads clean; origin secure-context status;
@@ -28,6 +29,7 @@ import path from 'node:path';
 
 const URL = (process.env.URL || 'http://localhost:8888').replace(/\/+$/, '');
 const WORK_DIR = process.env.WORK_DIR || path.resolve(import.meta.dirname, '../../work');
+const TOKEN = process.env.TOKEN || '';
 const EXPLORE = process.argv.includes('--explore');
 const TS = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const ART = path.resolve(import.meta.dirname, 'artifacts', TS);
@@ -383,6 +385,11 @@ async function main() {
     // ignoreHTTPSErrors: the harness must also run against TLS=1 instances,
     // whose self-signed cert a test browser would otherwise reject.
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors: true });
+    // Logged in once, outside the page: the context keeps the cookie, and the token stays out of the page's URL and logs.
+    if (TOKEN) {
+        const r = await context.request.get(`${URL}/lab`, { headers: { Authorization: `token ${TOKEN}` } });
+        assert(r.ok(), `the server refuses the token (HTTP ${r.status()})`);
+    }
     const page = await context.newPage();
     attachCapture(page, 'main');
 

@@ -70,13 +70,13 @@ JupyterLab command tools list_all_commands / execute_command.
 
 ## Internet
 - This container has FULL internet access. Fetch web content with WebFetch or
-  `curl` via Bash, and install packages with pip/uv/npm as needed.
+  `curl` via Bash, and install Python packages with `uv pip install` as needed.
 - The backend's server-side WebSearch may be unavailable; prefer WebFetch or
   curl for web content.
 
 ## Environment
-- Python 3.14 (uv venv at /opt/venv). Installed: numpy, scipy, matplotlib,
-  plotly. Jupyter root directory: /work.
+- Python 3.14. Installed: numpy, scipy, matplotlib, plotly. Jupyter root
+  directory: /work. You are not root; there is no pip, apt, compiler or Node.js.
 """
 
 

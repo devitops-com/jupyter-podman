@@ -1,0 +1,245 @@
+#!/bin/bash
+# tests/image.sh [IMAGE]: does the image work, started as the systemd unit starts it (tests/unit.sh tests the unit
+# itself)? Default localhost/jupyter-ai-runner:latest.
+# Takes about half a minute, needs no network and touches nothing of an installation: containers of its own without
+# network, on throwaway folders. Four of them, side by side:
+#
+#   main   as the host user's id, on state that an older image left behind; most of what follows is asked of this one
+#   tls    https, and a token from a file
+#   plain  `podman run IMAGE` with no option at all
+#   blank  a token file whose first line is blank: it must not start
+set -euo pipefail
+
+image=${1:-localhost/jupyter-ai-runner:latest}
+podman image exists "$image" || { echo "tests/image.sh: no image $image: ./build.sh makes it" >&2; exit 2; }
+work=$(mktemp -d)
+id=jupyter-image-test-$$
+cleanup() {
+    podman rm -f -t 0 "$id-main" "$id-tls" "$id-plain" "$id-blank" > /dev/null 2>&1 || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+failed=0
+check() {  # check DESCRIPTION COMMAND...: the command has to succeed
+    local what=$1; shift
+    if out=$("$@" 2>&1); then echo "ok    $what"; else echo "FAIL  $what"; tail -8 <<< "$out" | while IFS= read -r line; do echo "        $line"; done; failed=1; fi
+}
+as_me=(--userns=keep-id --user "$(id -u):$(id -g)" --cap-drop=all --security-opt=no-new-privileges --network=none)
+main() { podman exec -i -w /work "$id-main" "$@"; }
+
+# --- what an older image left: root's HOME in the plugin records, no trust in /work, a settings.json for all to read
+mkdir -p "$work"/{work,data,config,state/claude-home/plugins}
+echo '{"numStartups": 7, "mcpServers": {"mine": {"type": "stdio", "command": "x"}}}' > "$work/state/claude.json"
+echo '{"p": [{"installPath": "/root/.claude/plugins/cache/p"}]}' > "$work/state/claude-home/plugins/installed_plugins.json"
+echo '{}' > "$work/state/claude-home/settings.json"; chmod 644 "$work/state/claude-home/settings.json"
+# The live documents are saved to disk every half second. Not in this test: what the stop saves has to be seen.
+echo '{"YRoomFileAPI": {"min_poll_interval": 600}}' > "$work/config/jupyter_server_config.json"
+mkdir "$work/host-claude"
+echo '{"env": {"ANTHROPIC_AUTH_TOKEN": "not-a-token", "ANTHROPIC_BASE_URL": "http://10.9.8.7:8080/x"}, "permissions": {"deny": ["WebSearch"]}}' \
+    > "$work/host-claude/settings.json"
+
+podman run -d --name "$id-main" "${as_me[@]}" --stop-timeout=60 \
+    -v "$work/work:/work" -v "$work/data:/data" -v "$work/state:/claude-state" \
+    -v "$work/host-claude/settings.json:/opt/host-claude-config/settings.json:ro" -e HOST_ADDRESSES=192.0.2.1,10.9.8.7 -v "$work/config:/test-config:ro" -e JUPYTER_CONFIG_PATH=/test-config \
+    "$image" > /dev/null
+(umask 077 && echo secret > "$work/token")
+mkdir "$work/tls-data"
+podman run -d --name "$id-tls" "${as_me[@]}" -e JUPYTER_TLS=1 -v "$work/tls-data:/data" -v "$work/token:/run/secrets/jupyter-token:ro" \
+    -e JUPYTER_TOKEN_FILE=/run/secrets/jupyter-token "$image" > /dev/null
+podman run -d --name "$id-plain" --network=none "$image" > /dev/null
+printf '  \nsecret\n' > "$work/blank"
+podman run -d --name "$id-blank" "${as_me[@]}" -v "$work/blank:/run/secrets/jupyter-token:ro" \
+    -e JUPYTER_TOKEN_FILE=/run/secrets/jupyter-token "$image" > /dev/null
+
+up() {  # up NAME SCHEME [TIMES]: wait until the entrypoint says (TIMES times so far) that the server is up; it has to
+        # answer then, not later
+    for _ in $(seq 240); do
+        if [ "$(podman logs "$id-$1" 2>&1 | grep -c 'JupyterLab is up')" -ge "${3:-1}" ]; then
+            podman exec "$id-$1" curl -fsSk -m 5 "$2://localhost:8888/api"; return
+        fi
+        [ "$(podman inspect -f '{{.State.Running}}' "$id-$1")" = true ] || break
+        sleep 0.25
+    done
+    podman logs "$id-$1" 2>&1 | tail -20; return 1
+}
+check "main: up, and answers once it says so" up main http
+check "tls: up on https" up tls https
+asks() {  # asks PATH: a request without the token is refused, one with it is not
+    [ "$(podman exec "$id-tls" curl -sk -o /dev/null -w '%{http_code}' "https://localhost:8888$1")" = 403 ] \
+        && podman exec "$id-tls" curl -fsSk -o /dev/null -H 'Authorization: token secret' "https://localhost:8888$1"
+}
+check "tls: asks for the token"         asks /api/contents
+check "tls: the janitor asks for it too" asks /api/janitor/
+# shellcheck disable=SC2016  # for the shell in the container
+check "tls: the janitor frees the rooms for a browser that is logged in" podman exec "$id-tls" bash -c '
+    jar=$(mktemp); curl -sk -c "$jar" -o /dev/null -H "Authorization: token secret" https://localhost:8888/lab
+    curl -fsSk -b "$jar" -H "X-XSRFToken: $(awk "/_xsrf/{print \$7}" "$jar")" -X POST https://localhost:8888/api/janitor/rooms/free-all'
+# A browser stays logged in when the server starts again, and is out when the token changes.
+cookie() {  # cookie STATUS: what the server answers to the cookie of a login made before
+    [ "$(podman exec "$id-tls" curl -sk -b /tmp/cookies -o /dev/null -w '%{http_code}' https://localhost:8888/api/contents)" = "$1" ]
+}
+podman exec "$id-tls" curl -sk -c /tmp/cookies -o /dev/null -H 'Authorization: token secret' https://localhost:8888/lab
+podman restart "$id-tls" > /dev/null
+check "tls: up again, and the login still holds" bash -c "$(declare -f up cookie); id='$id'; up tls https 2 && cookie 200"
+echo another > "$work/token"
+podman restart "$id-tls" > /dev/null
+check "tls: with another token it does not" bash -c "$(declare -f up cookie); id='$id'; up tls https 3 && cookie 403"
+check "blank: refuses to start without a token" bash -c "[ \"\$(timeout 30 podman wait '$id-blank')\" != 0 ]"
+check "tls: the health check passes" podman exec "$id-tls" /opt/health.sh --ready
+check "plain: up without any option, as nobody" up plain http
+# shellcheck disable=SC2016  # for the shell in the container
+check "plain: without a token it answers to localhost alone (DNS rebinding)" podman exec "$id-plain" bash -c '
+    [ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: evil.example:8888" localhost:8888/lab)" = 403 ]'
+# Exit status 124 would be timeout's: a second server that runs, on another port.
+check "plain: a port that is taken is an error" bash -c "
+    podman exec -e JUPYTER_RUNTIME_DIR=/tmp/second '$id-plain' timeout 20 jupyter lab; [ \$? = 1 ]"
+
+# --- the user
+check "runs as the host user's id"      test "$(main id -u)" = "$(id -u)"
+check "no capability, none to gain"     main bash -c 'grep -q "CapEff:.0000000000000000" /proc/self/status && grep -q "NoNewPrivs:.1" /proc/self/status'
+
+# --- notebooks: the kernel, its packages, the shell, and a package installed on top
+cat > "$work/wheel.py" <<'PY'
+import zipfile
+with zipfile.ZipFile("/work/addon-1.0-py3-none-any.whl", "w") as z:
+    z.writestr("addon.py", "answer = 42\n")
+    z.writestr("addon-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: addon\nVersion: 1.0\n")
+    z.writestr("addon-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+    z.writestr("addon-1.0.dist-info/RECORD", "addon.py,,\naddon-1.0.dist-info/METADATA,,\naddon-1.0.dist-info/WHEEL,,\naddon-1.0.dist-info/RECORD,,\n")
+PY
+cat > "$work/notebook.py" <<'PY'
+import nbformat, sys
+from nbclient import NotebookClient
+cells = ["!uv pip install --offline -q /work/addon-1.0-py3-none-any.whl && echo installed",
+         "import addon, sys, numpy, scipy.linalg, matplotlib.pyplot as plt, plotly\n"
+         "plt.plot([1, 2]); print(addon.answer, sys.prefix, numpy.linalg.det(numpy.eye(3)))"]
+nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(c) for c in cells])
+NotebookClient(nb, timeout=60, kernel_name="python3").execute()
+out = str([c.outputs for c in nb.cells]); print(out[:600])
+sys.exit(not ("installed" in out and "42 /home/jupyter/.venv 1.0" in out and "image/png" in out))
+PY
+main python - < "$work/wheel.py"
+check "a notebook runs: packages, a plot, !command, uv pip install" main python - < "$work/notebook.py"
+# After a kernel has run: that is when there is an ~/.ipython (image/Containerfile, migrated).
+check "jupyter nbconvert" main bash -c 'echo "{\"cells\": [], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}" > /tmp/n.ipynb
+    [ -d ~/.ipython ] && jupyter nbconvert --to html /tmp/n.ipynb && [ -s /tmp/n.html ]'
+
+# --- the agent's side: a JupyterLab terminal, Claude Code, its configuration, the MCP server through the proxy
+cat > "$work/mcp.py" <<'PY'
+import asyncio, json, os
+from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+server = json.load(open(os.path.expanduser("~/.claude.json")))["mcpServers"]["jupyter"]    # as the agent starts it
+async def main():
+    async with Client(StdioTransport(server["command"], server["args"], env=server["env"])) as c:
+        names = {t.name for t in await c.list_tools()}
+        assert {"create_notebook", "read_notebook", "edit_cell"} <= names, names
+        await c.call_tool("create_notebook", {"file_path": "made-by-agent.ipynb"})
+asyncio.run(main())
+PY
+check "the MCP proxy finds the server, and makes a notebook" main python - < "$work/mcp.py"
+check "the notebook is the host user's file" test -O "$work/work/made-by-agent.ipynb"
+# shellcheck disable=SC2016  # for the shell in the container
+check "a JupyterLab terminal starts Claude Code" main bash -c '
+    jar=$(mktemp); curl -s -c "$jar" -o /dev/null localhost:8888/lab
+    curl -fsS -b "$jar" -H "X-XSRFToken: $(awk "/_xsrf/{print \$7}" "$jar")" -X POST localhost:8888/api/terminals
+    for _ in $(seq 40); do pgrep -x claude && exit; sleep 0.25; done; ps -ef; exit 1'
+check "claude.json: the image's entries added, the user's kept" main jq -e '.numStartups == 7 and .mcpServers.mine
+    and .mcpServers.jupyter.command == "/opt/venv/bin/jupyter-server-mcp-proxy" and .projects["/work"].hasTrustDialogAccepted' /claude-state/claude.json
+# shellcheck disable=SC2016  # for the shell in the container
+check "settings.json: the jupyter tools allowed, the host's rules kept" main bash -c \
+    'jq -e ".permissions == {deny: [\"WebSearch\"], allow: [\"mcp__jupyter\"]}" ~/.claude/settings.json && [ "$(stat -c %a ~/.claude/settings.json)" = 600 ]'
+check "settings.json: the host's address becomes one that leads there" \
+    main bash -c 'jq -e ".env.ANTHROPIC_BASE_URL == \"http://host.containers.internal:8080/x\"" ~/.claude/settings.json'
+check "plugin records no longer name /root" main bash -c '! grep -r /root ~/.claude/plugins && grep -q /home/jupyter/.claude ~/.claude/plugins/installed_plugins.json'
+
+# --- a room is freed: the notebook runs on afterwards, and what cannot be saved is not thrown away
+cat > "$work/janitor.py" <<'PY'
+import json, os, sys, time, urllib.error, urllib.request
+from http.cookiejar import CookieJar
+from jupyter_server_documents.rooms.ynotebook_room import _source_hash
+jar = CookieJar(); browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+browser.open("http://localhost:8888/lab").read()
+def call(method, path, body=None):
+    request = urllib.request.Request(f"http://localhost:8888{path}", method=method, data=json.dumps(body or {}).encode() if method == "POST" else None,
+                                     headers={"X-XSRFToken": next(c.value for c in jar if c.name == "_xsrf")})
+    try:
+        with browser.open(request) as reply: return reply.status, json.loads(reply.read() or "null")
+    except urllib.error.HTTPError as e: return e.code, None
+source = "open('/work/ran', 'a').write('x')"
+json.dump({"cells": [{"id": "a1", "cell_type": "code", "source": source, "metadata": {}, "outputs": [], "execution_count": None}],
+           "metadata": {}, "nbformat": 4, "nbformat_minor": 5}, open("/work/freed.ipynb", "w"))
+status, session = call("POST", "/api/sessions", {"path": "freed.ipynb", "name": "freed.ipynb", "type": "notebook", "kernel": {"name": "python3"}})
+assert status == 201, (status, session)
+room = next(r for r in call("GET", "/api/janitor/")[1]["rooms"] if r["path"] == "freed.ipynb")["id"]
+def run(times):
+    status, _ = call("POST", f"/api/kernels/{session['kernel']['id']}/execute",
+                     {"document_id": room, "cells": [{"cell_id": "a1", "source_hash": _source_hash(source)}]})
+    assert status == 200, f"run {times}: HTTP {status}"
+    for _ in range(80):
+        if os.path.exists("/work/ran") and len(open("/work/ran").read()) == times: return
+        time.sleep(0.1)
+    sys.exit(f"run {times}: the cell did not run")
+run(1)
+for times in (2, 3):
+    assert call("POST", f"/api/janitor/rooms/{room}/free") == (200, {"room_id": room, "freed": True})
+    run(times)
+assert call("POST", "/api/janitor/rooms/json:notebook:none/free")[0] == 404
+# Now the notebook cannot be written (a folder is in its place), and the run above has changed it: it has to be kept.
+os.remove("/work/freed.ipynb"); os.mkdir("/work/freed.ipynb"); run(4); time.sleep(0.5)
+status, _ = call("POST", f"/api/janitor/rooms/{room}/free")
+assert status == 409, f"freed a document that cannot be saved: HTTP {status}"
+call("DELETE", f"/api/sessions/{session['id']}"); os.rmdir("/work/freed.ipynb")
+PY
+check "janitor: a freed notebook still runs, one that cannot be saved is kept" main python - < "$work/janitor.py"
+
+# --- the start again: the files by which the server is found are those of this one, not of the one before
+main bash -c 'echo "{\"pid\": 1}" > /tmp/jupyter-runtime/jpserver-mcp-1.json'
+podman restart "$id-main" > /dev/null
+check "restart: up, and answers once it says so" up main http 2
+
+# --- the stop: the server gets to save the open notebooks
+cat > "$work/edit.py" <<'PY'
+# A client of the live document, as a browser tab is one: joins the notebook's room, changes a cell, and leaves.
+import asyncio, http.cookies, json
+from jupyter_ydoc import YNotebook
+from pycrdt import Doc, YMessageType, create_sync_message, create_update_message, handle_sync_message
+from tornado.httpclient import AsyncHTTPClient, HTTPRequest
+from tornado.websocket import websocket_connect
+BASE = "localhost:8888"
+async def main():
+    http_client = AsyncHTTPClient()
+    lab = await http_client.fetch(f"http://{BASE}/lab")
+    xsrf = http.cookies.SimpleCookie("; ".join(lab.headers.get_list("Set-Cookie")))["_xsrf"].value
+    headers = {"Cookie": f"_xsrf={xsrf}", "X-XSRFToken": xsrf, "Origin": f"http://{BASE}"}
+    reply = await http_client.fetch(f"http://{BASE}/api/fileid/index?path=live.ipynb", method="POST", body="", headers=headers)
+    room = f"json:notebook:{json.loads(reply.body)['id']}"
+    ws = await websocket_connect(HTTPRequest(f"ws://{BASE}/api/collaboration/room/{room}", headers=headers))
+    doc = Doc(); notebook = YNotebook(doc)
+    await ws.write_message(create_sync_message(doc), binary=True)
+    answered = False                      # the server takes no edit before its own question is answered as well
+    while not (answered and len(notebook.ycells)):
+        message = await asyncio.wait_for(ws.read_message(), 10)
+        if message[0] == YMessageType.SYNC and (answer := handle_sync_message(message[1:], doc)):
+            await ws.write_message(answer, binary=True)
+            answered = True
+    updates = []
+    doc.observe(lambda event: updates.append(event.update))
+    source = notebook.ycells[0]["source"]      # the shared text itself: assigning to the cell would put another in its place
+    source += "typed by the researcher"
+    for update in updates:
+        await ws.write_message(create_update_message(update), binary=True)
+    await asyncio.sleep(1)
+asyncio.run(main())
+PY
+echo '{"cells": [{"id": "a1", "cell_type": "code", "source": "# ", "metadata": {}, "outputs": [], "execution_count": null}], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}' > "$work/work/live.ipynb"
+check "a live document is edited, and not saved yet" bash -c "
+    podman exec -i -w /work '$id-main' python - < '$work/edit.py' && ! grep -q 'typed by the researcher' '$work/work/live.ipynb'"
+SECONDS=0
+podman stop "$id-main" > /dev/null 2>&1
+check "stops by itself, exit status 0 (${SECONDS} s)" test "$(podman inspect -f '{{.State.ExitCode}}' "$id-main")" = 0
+check "the edit is in the file" grep -q 'typed by the researcher' "$work/work/live.ipynb"
+
+if [ "$failed" != 0 ]; then echo "tests/image.sh: $image FAILS" >&2; exit 1; fi
+echo "tests/image.sh: $image passes"

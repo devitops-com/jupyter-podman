@@ -1,4 +1,12 @@
-__pycache__/
-*.pyc
-work/
-.dockerignore
+# Only what the image is made of: notebooks, tokens, transcripts and backups lie in this folder too.
+*
+!pyproject.toml
+!uv.lock
+!change_feed
+!harness
+!janitor
+!patches
+!config
+!image
+**/__pycache__
+**/*.pyc

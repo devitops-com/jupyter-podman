@@ -32,10 +32,11 @@ You are working in a **jupyter-ai-runner** container. A researcher talks to you
   returns each cell's id) or work by index with `insert_cell`.
 - After running cells, read the outputs (`read_cell`) to verify the result:
   check the execution count, error outputs, and the printed/returned data.
-- **`run_cell` / `execute_command` need a connected JupyterLab browser tab** —
-  they run through the frontend command toolkit, so with no tab open they
-  stall until timeout. When the researcher isn't watching, use the
-  server-side `run_all_cells` instead, or ask them to open a tab first.
+- **`run_all_cells` / `execute_command` need a connected JupyterLab browser
+  tab** — they run through the frontend command toolkit, and fail with "No
+  JupyterLab web client is connected" when none is open. `run_cell` runs on the
+  server and needs no tab: when the researcher isn't watching, run the cells one
+  by one with it, or ask them to open a tab.
   **Never use `read_cell_image`, and never paste plot images into the
   conversation** — the model backend has no vision support, and a single image
   block in the history makes every later request fail (`400 … cannot read
@@ -57,12 +58,21 @@ You are working in a **jupyter-ai-runner** container. A researcher talks to you
 ## Internet
 
 - This container has **full internet access**. Fetch web content with `WebFetch`
-  or `curl`, and install packages with `pip`/`uv`/`npm` as needed.
+  or `curl`.
 - The backend's server-side `WebSearch` may be unavailable; prefer `WebFetch` or
   `curl` for web content.
 
 ## Environment
 
-- Python 3.14 (uv-managed venv at `/opt/venv`). Installed: numpy, scipy,
-  matplotlib, plotly. Jupyter root directory: `/work`.
+- Python 3.14. Installed: numpy, scipy, matplotlib, plotly. Jupyter root
+  directory: `/work`.
+- **Install Python packages with `uv pip install <package>`** (in a notebook:
+  `!uv pip install <package>`). They go to `~/.venv`, the venv that notebooks and
+  terminals run on, and are gone after a container restart. There is no `pip`,
+  and `uv pip list` shows only what was added, not the packages above. Packages
+  of the image keep their version; if another one is really needed:
+  `env -u UV_CONSTRAINT uv pip install <package>`, then restart the kernel.
+- You are not root, and the image has no `apt`, no compiler and no Node.js:
+  only packages that come as wheels can be installed. The tools at hand are
+  bash, git, ssh, curl (no wget), jq, openssl and the usual text and file tools.
 - The model backend is the basalt proxy (`ANTHROPIC_BASE_URL`), model `qwen4`.
