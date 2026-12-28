@@ -1,9 +1,9 @@
 #!/bin/bash
 # tests/browser/chat_sidebar.sh [IMAGE]: does the chat stay beside the notebook, and the keyboard in the chat, while
 # the agent works? Default localhost/jupyter-ai-runner:latest.
-# Takes about a minute. Two containers of its own, side by side, on throwaway folders and free ports of 127.0.0.1: it
+# Takes about a minute. Three containers of its own, side by side, on throwaway folders and free ports of 127.0.0.1: it
 # touches nothing of an installation. chat_sidebar.mjs is the researcher who writes to the agent, chat_cell.mjs the one
-# who types in a cell. No agent and no model: the terminal is a plain shell here, and the test calls the same MCP tools
+# who types in a cell, chat_same.mjs the one who does that in the notebook that the agent runs. No agent and no model: the terminal is a plain shell here, and the test calls the same MCP tools
 # that an agent calls.
 #
 #   PODMAN_ARGS   more arguments for podman run, split at spaces
@@ -14,7 +14,7 @@ image=${1:-localhost/jupyter-ai-runner:latest}
 podman image exists "$image" || { echo "tests/browser/chat_sidebar.sh: no image $image: ./build.sh makes it" >&2; exit 2; }
 [ -d node_modules ] || npm install --no-fund --no-audit
 work=$(mktemp -d)
-parts=(chat_sidebar chat_cell)
+parts=(chat_sidebar chat_cell chat_same)
 cleanup() {
     podman rm -f -t 0 "${parts[@]/#/jupyter-test-$$-}" > /dev/null 2>&1 || true
     rm -rf "$work"

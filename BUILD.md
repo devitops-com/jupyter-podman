@@ -93,7 +93,7 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 | `tests/unit.sh` | `install.sh` with its options, and the service that Quadlet makes of its unit, under this user's systemd by another name |
 | `tests/release.sh` | the files of a release: `get.sh` installs from them, and refuses what is not theirs |
 | `tests/agents.sh` | `install-agent` with the vendors' real installers, an older version first, and each agent's own update. Large downloads; run it before a release |
-| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and two containers of its own; about a minute. Needs Node.js on the host |
+| `tests/browser/chat_sidebar.sh` | [the chat beside the notebook](#the-chat-beside-the-notebook), in a headless Chromium and three containers of its own; about a minute. Needs Node.js on the host |
 | `tests/browser/run.sh` | a JupyterLab that is up, in a headless Chromium, below |
 | `tests/test_feed_latency.py`, `tests/test_harness_connect.py` | for [the experiment](#the-change-feed-and-the-repl) |
 
@@ -146,6 +146,9 @@ agent's `run_all_cells` is two commands, "open this notebook" and "run the one i
 user's. So the extension points the agent's commands at the notebook that the agent opened last, until another one comes
 to the front. A command that only acts on the tab in front, like closing it, brings the agent's to the front first. The
 agent's commands are the events of `jupyterlab-commands-toolkit`; the user's own are left alone.
+
+When the agent runs all cells of the notebook that the user types in, JupyterLab leaves the cell and selects the last one.
+The extension puts the cursor back at once. Other commands of the agent that select a cell are left alone.
 
 ### The janitor
 

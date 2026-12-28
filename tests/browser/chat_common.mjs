@@ -22,10 +22,11 @@ export async function check(page, name, test) {
     await page.screenshot({ path: path.join(ART, `${name.replace(/\W+/g, '-')}.png`) });
 }
 
+// A title and a code cell for each source; the ids of these are code, code1, code2...
 export function notebook(name, source, metadata = { kernelspec: { name: 'python3', display_name: 'Python 3 (ipykernel)', language: 'python' } }) {
     const cells = [
         { cell_type: 'markdown', metadata: {}, id: 'title', source: `# ${name}` },
-        { cell_type: 'code', metadata: {}, id: 'code', source, outputs: [], execution_count: null },
+        ...[source].flat().map((text, i) => ({ cell_type: 'code', metadata: {}, id: `code${i || ''}`, source: text, outputs: [], execution_count: null })),
     ];
     fs.writeFileSync(path.join(WORK_DIR, `${name}.ipynb`), JSON.stringify({ cells, metadata, nbformat: 4, nbformat_minor: 5 }));
 }
@@ -91,6 +92,35 @@ async function launch() {
         try { return await chromium.launch(way); } catch (e) { errors.push(e.message.split('\n')[0]); }
     }
     throw new Error(`no browser: ${errors.join('; ')}`);
+}
+
+// The researcher types into the first code cell (or `cell`) of the notebook in front, or into the text file, from before the agent acts until well after.
+// It gets the text as a comment, and every other key would show: as a cell too many, or in another notebook.
+export async function typeInCellWhile(page, act, cell = '.jp-CodeCell') {
+    const { id, cells } = await screen(page);
+    const editor = page.locator(`[id="${id}"] ${cell} .cm-content, [id="${id}"] .jp-FileEditor .cm-content`).first();
+    await editor.click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('\n# ');
+    await sleep(600); // longer than a click counts as the reason for a focus move
+    let acting = true;
+    let end = Infinity;
+    const acted = act().finally(() => { acting = false; end = Date.now() + 2500; });
+    acted.catch(() => undefined);
+    let text = '';
+    while (acting || Date.now() < end) {
+        const next = 'add a bar and dd xx '[text.length % 20];
+        await page.keyboard.type(next);
+        text += next;
+        await sleep(40);
+    }
+    await acted;
+    const s = await screen(page);
+    const last = (await editor.innerText()).split('\n').pop();
+    assert(s.id === id, `in front is ${s.front[0]}, not the notebook that the researcher types in`);
+    assert(s.cells === cells, `${s.cells} cells (of ${cells})`);
+    assert(last.trimEnd() === `# ${text}`.trimEnd(), `of ${text.trimEnd().length} characters typed, ${last.trimEnd().length - 2} reached the cell`);
+    return `${text.length} characters typed`;
 }
 
 // JupyterLab with first.ipynb, and a terminal beside it. finish() ends the test.

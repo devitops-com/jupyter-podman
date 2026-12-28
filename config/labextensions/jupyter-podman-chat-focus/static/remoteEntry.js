@@ -6,6 +6,7 @@
 // - In the chat (keepChat): a focus that goes from the chat to the notebooks without a click or a shortcut of the
 //   researcher goes back at once, before the next key. The notebook still comes to the front.
 // - In a cell or a text file (keepEditor): it would cover what the researcher works on, so it opens in the background.
+//   And when the agent runs the notebook of that cell, the cursor goes back into the cell.
 //
 // Written by hand in the form JupyterLab loads a prebuilt extension in (a module federation container), because it
 // needs no package of JupyterLab's: no Node.js, no build. jupyter_server_config.py says where it is.
@@ -63,6 +64,7 @@
   // Commands that act on the tab in front and cannot be told another one; and those of the same names that do not.
   const ON_FRONT = /^(application:close|docmanager:|fileeditor:|(file|edit|view|run|kernel)menu:|notebook:create-|toc:run-cells)/;
   const ON_NO_TAB = /:(new-untitled|save-all|create-new)/;
+  const RUN_ALL = /^(notebook|runmenu):run-all/;
 
   function keepEditor({ commands, serviceManager, shell }) {
     // What the agent opened last, and its last notebook, until something else comes to the front. For the agent these
@@ -70,7 +72,9 @@
     // the one in front", and the one in front is the researcher's.
     let opened = null;
     let notebook = null;
-    const agentOpens = new WeakSet(); // by their arguments
+    // Both by the arguments of the agent's command:
+    const agentOpens = new WeakSet();
+    const typedIn = new WeakMap(); // for "run all cells": where the researcher typed when it came
 
     const isNotebook = widget => widget?.node.matches('.jp-NotebookPanel') ?? false;
     const hasPath = args => Object.keys(args).some(key => /path/i.test(key));
@@ -81,6 +85,13 @@
     });
 
     commands.commandExecuted.connect((_, { args, result }) => {
+      // It has just left the cell and selected the last one, all in one go: no key came in between. Other commands that
+      // select a cell are left alone, because the agent's next one may count on it.
+      const { cell, selections } = typedIn.get(args) ?? {};
+      if (cell && !cell.isDisposed && !cell.editor.hasFocus() && inDocuments(document.activeElement)) {
+        cell.editor.focus();
+        cell.editor.setSelections(selections); // a text cell opens with the cursor at its start
+      }
       if (!agentOpens.has(args)) return;
       const remember = widget => {
         if (!widget) return;
@@ -95,23 +106,32 @@
       if (event.schema_id !== AGENT_COMMAND) return;
       const { name } = event;
       const args = event.args ?? {};
+      const typing = document.hasFocus() && inside(document.activeElement, EDITOR);
       if (name === 'docmanager:open') {
-        const typing = document.hasFocus() && inside(document.activeElement, EDITOR);
         event.args = typing ? { ...args, options: { ...args.options, activate: false } } : { ...args };
         agentOpens.add(event.args);
-      } else if (ON_FRONT.test(name) && !ON_NO_TAB.test(name)) {
-        const target = /^(notebook|toc):/.test(name) ? notebook : opened;
-        if (!target || target.isDisposed || hasPath(args)) return;
-        // Better to disturb the researcher than to close, say, their notebook. In front is what has the focus, which
-        // JupyterLab gives it later, so this does it now.
-        shell.activateById(target.id);
-        target.processMessage({ type: 'activate-request' });
-      } else if (!notebook || notebook.isDisposed) {
         return;
-      } else if (name.startsWith('notebook:')) {
-        event.args = { semanticWidget: notebook.id, activate: false, ...args };
-      } else if (name.startsWith('jupyterlab-ai-commands:') && !hasPath(args)) {
-        event.args = { notebookPath: notebook.context.path, ...args };
+      }
+      if (ON_FRONT.test(name) && !ON_NO_TAB.test(name)) {
+        const target = /^(notebook|toc):/.test(name) ? notebook : opened;
+        if (target && !target.isDisposed && !hasPath(args)) {
+          // Better to disturb the researcher than to close, say, their notebook. In front is what has the focus, which
+          // JupyterLab gives it later, so this does it now.
+          shell.activateById(target.id);
+          target.processMessage({ type: 'activate-request' });
+          return;
+        }
+      } else if (notebook && !notebook.isDisposed) {
+        if (name.startsWith('notebook:')) {
+          event.args = { semanticWidget: notebook.id, activate: false, ...args };
+        } else if (name.startsWith('jupyterlab-ai-commands:') && !hasPath(args)) {
+          event.args = { notebookPath: notebook.context.path, ...args };
+        }
+      }
+      const cell = shell.currentWidget?.content?.activeCell;
+      if (typing && RUN_ALL.test(name) && cell?.node.contains(document.activeElement)) {
+        event.args = { ...event.args };
+        typedIn.set(event.args, { cell, selections: cell.editor.getSelections() });
       }
     });
   }

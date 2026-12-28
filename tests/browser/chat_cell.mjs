@@ -2,36 +2,8 @@
 // The chat beside the notebook, for a researcher who types in a cell while the agent works. Started by chat_sidebar.sh.
 import fs from 'node:fs';
 import path from 'node:path';
-import { agent, assert, check, finish, hasRun, inFront, notebook, openLab, openTerminal, ran, screen, sleep, until, WORK_DIR, written } from './chat_common.mjs';
+import { agent, assert, check, finish, hasRun, inFront, notebook, openLab, openTerminal, ran, screen, sleep, typeInCellWhile, until, WORK_DIR, written } from './chat_common.mjs';
 
-// The researcher types into the code cell in front, or into the text file, from before the agent acts until well after.
-// It gets the text as a comment, and every other key would show: as a cell too many, or in another notebook.
-async function typeInCellWhile(page, act) {
-    const { id, cells } = await screen(page);
-    const editor = page.locator(`[id="${id}"] .jp-CodeCell .cm-content, [id="${id}"] .jp-FileEditor .cm-content`).first();
-    await editor.click();
-    await page.keyboard.press('Control+End');
-    await page.keyboard.type('\n# ');
-    await sleep(600); // longer than a click counts as the reason for a focus move
-    let acting = true;
-    let end = Infinity;
-    const acted = act().finally(() => { acting = false; end = Date.now() + 2500; });
-    acted.catch(() => undefined);
-    let text = '';
-    while (acting || Date.now() < end) {
-        const next = 'add a bar and dd xx '[text.length % 20];
-        await page.keyboard.type(next);
-        text += next;
-        await sleep(40);
-    }
-    await acted;
-    const s = await screen(page);
-    const last = (await editor.innerText()).split('\n').pop();
-    assert(s.id === id, `in front is ${s.front[0]}, not the notebook that the researcher types in`);
-    assert(s.cells === cells, `${s.cells} cells (of ${cells})`);
-    assert(last.trimEnd() === `# ${text}`.trimEnd(), `of ${text.trimEnd().length} characters typed, ${last.trimEnd().length - 2} reached the cell`);
-    return `${text.length} characters typed`;
-}
 const tabs = page => page.evaluate(() => [...document.querySelectorAll('#jp-main-dock-panel .lm-TabBar-tab')].map(tab => tab.textContent.trim().replace('.ipynb', '')));
 
 notebook('second', '2 + 2');
