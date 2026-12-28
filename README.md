@@ -47,8 +47,11 @@ curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/downlo
 
 ## Talk to the agent
 
-- **In a terminal:** *Launcher → Terminal* starts OpenCode. `/exit` leaves a plain shell, where `pi` starts Pi.
-- **In the chat panel** in the left sidebar: OpenCode answers, and you can choose Pi instead.
+- **In a terminal:** each agent has its icon in the Launcher, under *Console*. A click starts it, another click starts it
+  once more beside the first, and when you leave the agent its terminal closes. *Launcher → Terminal* is a plain shell.
+- **In the chat panel:** *Launcher → Chat*, or the speech bubbles at the right edge. OpenCode answers, and you can choose
+  Pi instead. A chat from the Launcher is made in the folder that the file browser shows, and its agent works there; one
+  from the panel's own *New chat* button, in the work folder.
 - **From the host:** `podman exec -it -w /work jupyter-ai-runner opencode --standalone`
 
 > *Write a notebook that simulates a point charge between two plates, and draw its motion in 3D.*
@@ -59,15 +62,18 @@ on. Keep JupyterLab open in one browser tab only: a second one can interrupt wha
 
 ### The chat beside the notebook
 
-A terminal opens in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook while you write
-to the agent. What is in front, and where you type, is yours alone: the agent opens and runs notebooks in the background,
+Terminals and the chat panel open in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook
+while you write to the agent. What is in front, and where you type, is yours alone: the agent opens and runs notebooks in the background,
 and a notebook comes to the front when you click its tab.
 
 - **A wider chat:** drag the sidebar's edge. It starts at 560 pixels, or two fifths of a small window, and gets no
   narrower.
 - **More room for the notebook:** a click on the folder icon at the left edge hides the file browser, and a click on the
-  terminal's icon at the right edge hides the chat. Another click shows them again.
-- **The launcher is still in front of the notebook?** It stays open after it has started a terminal. Close its tab.
+  terminal's or the chat's icon at the right edge hides that. Another click shows them again.
+- **The launcher is still in front of the notebook?** It stays open after it has started an agent. Close its tab.
+- **An earlier chat** is a file, `untitled.chat` or the name you gave it. The list at the top of the chat panel has those of
+  the work folder itself. Any other opens with a double click in the file browser, as a tab, and the button *Move the chat
+  to the side panel* there puts it beside the notebook.
 - **Terminals as tabs again:** *Settings → Settings Editor → JSON Settings Editor → JupyterLab Shell*. Put
   `{"layout": {"multiple": {"Terminal": {"area": "main"}}}}` under *User Preferences*, save it with Ctrl+S and reload the
   page. It holds for the terminals you open from then on.
@@ -89,8 +95,8 @@ image. In a JupyterLab terminal:
 install-agent claude      # or codex, or copilot
 ```
 
-This runs the vendor's own installer and gives the agent the same notebook tools as the others. It goes into the
-container's home folder, which is a folder of yours: the agent and its login are still there after a restart and after
+This runs the vendor's own installer and gives the agent the same notebook tools as the others. Load the page again, and
+the agent has its icon in the Launcher. It goes into the container's home folder, which is a folder of yours: the agent and its login are still there after a restart and after
 an update of the image.
 
 | Agent | Update | Remove |
@@ -99,9 +105,12 @@ an update of the image.
 | Codex | `codex update` | `rm -rf ~/.local/bin/codex ~/.codex/packages` |
 | Copilot | `copilot update`, and by itself while it runs | `rm -rf ~/.local/bin/copilot ~/.cache/copilot` |
 
-To have every new terminal start another agent than OpenCode, give `--agent claude` (or `pi`, `codex`, `copilot`, or
-`none` for a plain shell) to the [installer](#options-and-updates). Copilot appears in the chat panel as well, after
-`/refresh-personas` there.
+A removed agent loses its icon when the service starts again, or when you run
+`/opt/agents.sh launcher` in a terminal and load the page again.
+
+The chat panel has OpenCode and Pi, and Copilot after `/refresh-personas` there. To have another one than OpenCode answer
+unless you choose, give `--agent pi` or `--agent copilot` to the [installer](#options-and-updates). Claude Code and Codex
+run in terminals only.
 
 Claude Code can take its settings from a folder on the host: `--claude-config DIR` (default `~/.claude-basalt`, if it is
 there). Its `settings.json` is copied into the container at every start, with the model server and token in it.
@@ -138,7 +147,7 @@ The installer keeps what you chose. Run it again to move to the newest release, 
 
 ```bash
 curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/download/get.sh | bash
-curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/download/get.sh | bash -s -- --agent claude --mount ~/git/my-project
+curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/download/get.sh | bash -s -- --mount ~/git/my-project
 ```
 
 Both restart the service: open notebooks are saved, running kernels end.

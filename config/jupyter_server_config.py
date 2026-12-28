@@ -5,10 +5,12 @@ workflow needs and points the server at the mounted workspace.
 """
 import hashlib
 import hmac
+import itertools
 import os
 import shutil
 
 from jupyter_ai import DEFAULT_JUPYTER_SERVER_MCP_TOOLS
+from jupyter_server_terminals.terminalmanager import TerminalManager
 
 c = get_config()  # noqa: F821  (provided by Jupyter)
 
@@ -43,6 +45,7 @@ c.ServerApp.root_dir = os.environ.get("WORK_DIR", "/work")
 # jupyter_change_feed: our push-based change detector (unix socket publisher).
 # jupyter_janitor: room-management REST levers (list/free YRoom lifecycle —
 #   the restart-free recovery lever for wedged room state).
+# jupyter_app_launcher: the agents' icons in the Launcher.
 #
 c.ServerApp.jpserver_extensions = {
     "jupyter_server_documents": True,
@@ -50,6 +53,7 @@ c.ServerApp.jpserver_extensions = {
     "jupyter_ai_tools": True,
     "jupyter_change_feed": True,
     "jupyter_janitor": True,
+    "jupyter_app_launcher": True,
 }
 
 # --- the agent's tools --------------------------------------------------------
@@ -106,15 +110,15 @@ with open(_key_file, "rb") as _f:
 c.YRoomManager.auto_free_interval = 10**9
 
 # --- the chat beside the notebook ---------------------------------------------
-# A terminal, where the researcher talks to the agent, opens in the right sidebar
-# (labconfig/default_setting_overrides.json) and not as one more tab over the
-# notebook. custom/custom.css makes that sidebar wide enough for an agent.
+# Terminals, where an agent runs, and the chat panel open in the right sidebar
+# (labconfig/default_setting_overrides.json, patches/launcher.py) and not as one
+# more tab over the notebook. custom/custom.css makes that sidebar wide enough.
 c.LabApp.custom_css = True
 
-# --- the agents, in the chat panel and in terminals ---------------------------
+# --- the agents, in the chat panel ---------------------------------------------
 # The chat panel offers every agent it finds a program for: OpenCode and Pi, and
-# Copilot where it has been installed. Without a default the first message goes
-# to none of them.
+# Copilot where it has been installed. Without a default (install.sh --agent) the
+# first message goes to none of them.
 _personas = {"opencode": "OpenCodeAcpPersona", "pi": "PiAcpPersona", "copilot": "CopilotAcpPersona"}
 _agent = os.environ.get("AGENT", "opencode")
 if _agent not in _personas or not shutil.which(_agent):
@@ -124,9 +128,27 @@ c.PersonaManager.default_persona_id = f"jupyter-ai-personas::jupyter_ai_acp_clie
 # for the terminal too. The chat would hand it over once more.
 c.PersonaManager.builtin_mcp_servers = []
 
-# The Launcher's Terminal button is the "talk to the agent" button: every
-# terminal runs agent-shell.sh, which starts the agent that install.sh --agent
-# names, and falls through to a plain bash shell when it exits.
-c.ServerApp.terminado_settings = {
-    "shell_command": ["/bin/bash", "/opt/config/agent-shell.sh"],
-}
+# --- terminals ------------------------------------------------------------------
+# A terminal is a plain shell. An agent's icon in the Launcher (image/agents.sh,
+# part_launcher) asks for a terminal by the name of the agent, and each click gets
+# a new one, claude1, claude2 and so on, which runs the agent and ends with it. By
+# such a name JupyterLab asks for it again too, when it brings back the tabs that
+# were open before the server's last start.
+c.ServerApp.terminado_settings = {"shell_command": ["/bin/bash"]}
+
+
+class AgentTerminals(TerminalManager):
+    agents = ("claude", "codex", "copilot", "opencode", "pi")
+
+    def create(self, **kwargs):
+        name = kwargs.get("name") or ""
+        agent = name.rstrip("0123456789")
+        if agent in self.agents:
+            if name == agent:
+                numbered = (f"{agent}{number}" for number in itertools.count(1))
+                kwargs["name"] = next(free for free in numbered if free not in self.terminals)
+            kwargs["shell_command"] = ["/bin/bash", "/opt/config/agent-shell.sh", agent]
+        return super().create(**kwargs)
+
+
+c.TerminalsExtensionApp.terminal_manager_class = AgentTerminals

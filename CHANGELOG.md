@@ -6,6 +6,15 @@ What changed in each version, newest first. A version vX.Y.Z is a git tag of thi
 Every version gets its entry in the commit that it is tagged on: `release.sh` does not tag a new version without one,
 and the release's notes are made of it.
 
+## v0.1.2 (2026-12-29)
+
+- Every agent that is installed has its own icon in the Launcher, under *Console*, with its name and logo. Each click
+  starts it in a terminal of its own beside the notebook, and the terminal closes when you leave the agent.
+- *Launcher → Terminal* is a plain shell again, in the folder that the file browser shows.
+- The chat panel is in the right sidebar, and a new chat opens there, beside the notebook, and no longer as a tab over it.
+- `--agent` now names the agent that the chat panel asks: `opencode`, `pi` or `copilot`. An installation with another one
+  keeps working, and OpenCode answers there.
+
 ## v0.1.1 (2026-12-28)
 
 Fewer known vulnerabilities in the image.

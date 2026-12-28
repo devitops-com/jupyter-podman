@@ -55,6 +55,6 @@ esac
 [ -x "$HOME/.local/bin/$name" ] || die "the installer ended, but there is no $HOME/.local/bin/$name"
 /opt/agents.sh > /dev/null                          # the Jupyter tools, the instructions, the model server
 echo "installed: $("$name" --version 2> /dev/null | sed -n 1p)"
-echo "  start   $next"
+echo "  start   $next; or its icon in the Launcher, once the page is loaded again"
 echo "  update  $name update"
 [ "$name" != copilot ] || echo "  chat    the chat panel offers it once you send /refresh-personas there"

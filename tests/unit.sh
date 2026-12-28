@@ -91,6 +91,10 @@ check "nor one whose key is gone: a warning, and an installation" bash -c "$(dec
     serves '' && install 2>&1 | grep -q '/gone/key'"
 rm -r "$work/home/.config/basalt-podman"
 check "--agent"                           bash -c "$(declare -f install); work='$work' repo='$repo' image='$image' install --agent pi && grep -q 'AGENT=pi ' '$unit'"
+check "one that the chat panel does not have, as of an older version: OpenCode answers there" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
+    install --agent claude 2>&1 | grep -q 'the chat panel has no such agent' && grep -q 'AGENT=opencode ' '$unit' &&
+    sed -i 's/^agent=.*/agent=claude/' '$conf' && install && grep -q 'AGENT=opencode ' '$unit' && grep -qx agent=opencode '$conf' &&
+    sed -i 's/^agent=.*/agent=another/' '$conf' && install && grep -q 'AGENT=opencode ' '$unit'"
 check "refuses a key without a model server" refused install --no-model-server --model-key-file "$work/key"
 check "refuses a Claude Code folder without settings" refused install --claude-config "$work/bin"
 check "a key file is saved with its whole path" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
@@ -107,7 +111,7 @@ check "--mount adds to the folders of the last install, --no-mounts forgets them
 check "a disk that is not mounted now stops it" bash -c "$(declare -f install); work='$work' repo='$repo' image='$image'
     sed 's#^disk=.*#disk=$work/disk#; s#^work_dir=.*#work_dir=$work/disk/notebooks#' '$conf' > '$work/conf'; cp '$conf' '$work/conf.good'; cp '$work/conf' '$conf'
     ! install && [ ! -e '$work/disk' ]; r=\$?; cp '$work/conf.good' '$conf'; exit \$r"
-check "refuses an agent that is no name"  refused install --agent 'pi; true'
+check "refuses an agent that it does not know" refused install --agent 'pi; true'
 check "--check installs nothing"          bash -c "rm '$unit'; $(declare -f install); work='$work' repo='$repo' image='$image' install --check && [ ! -e '$unit' ]; r=\$?
     work='$work' repo='$repo' image='$image' install > /dev/null; exit \$r"
 # Claude Code's state as an older version of this repository had it, beside install.sh

@@ -50,7 +50,7 @@ What it does not give:
   the agent's questions.
 - **A cloned repository is not harmless:** what an agent reads in it can steer the agent. What could act by itself is off:
   OpenCode does not take a project's `opencode.json`, `.opencode` folder or `AGENTS.md` here, only the `AGENTS.md` in the
-  work folder itself. For a project you trust: run
+  work folder itself, and the Launcher takes no `jp_app_launcher.yaml` from it. For a project you trust: run
   `env -u OPENCODE_DISABLE_PROJECT_CONFIG opencode --standalone` in its folder. Without the last word it would hold for
   other projects as well.
 - **Your model server is one of many machines the container reaches.** Its network has a way to the internet and to your

@@ -1,0 +1,5 @@
+{
+  "disabledExtensions": {
+    "jupyter_app_launcher:notebookGrid": true
+  }
+}

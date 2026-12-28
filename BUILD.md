@@ -14,10 +14,10 @@ protected and how a release is verified. `make` lists every workflow as a comman
 | `image/health.sh` | the unit's health checks |
 | `image/image-check.py` | the image checks itself at the end of the build |
 | `image/pi-acp/`, `image/notices.sh` | the adapter between JupyterLab's chat and Pi; the collector of npm packages' licences |
-| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), the shell of a terminal (`agent-shell.sh`), [the chat beside the notebook](#the-chat-beside-the-notebook) (`labconfig/`, `custom/`) |
+| `config/` | JupyterLab's configuration, the agents' (`opencode.json`, `pi/`), the instructions every agent gets (`AGENTS.md`), what runs in an agent's terminal (`agent-shell.sh`), [the chat beside the notebook](#the-chat-beside-the-notebook) (`labconfig/`, `custom/`) |
 | `pyproject.toml`, `uv.lock` | the Python packages, each at one version, by its hash |
 | `janitor/`, `change_feed/`, `harness/` | this repository's own packages: [the janitor](#the-janitor), and [an experiment](#the-change-feed-and-the-repl) |
-| `patches/` | a fix for a bug of jupyter-server-documents that is not released yet; [the agent works in the background](#the-chat-beside-the-notebook) |
+| `patches/` | a fix for a bug of jupyter-server-documents that is not released yet; [the agent works in the background, and what the Launcher opens](#the-chat-beside-the-notebook) |
 | `build.sh`, `install.sh`, `quadlet/` | build the image; write the systemd unit from the template |
 | `get.sh`, `release.sh`, `.github/` | the installer of a release; [releases](#releases) and CI |
 | `tests/` | [the tests](#tests) |
@@ -78,8 +78,8 @@ An agent's files in HOME are the user's. Where an agent reads a second configura
 - **The notebook tools** come from the MCP server of `jupyter-server-mcp` on port 3001 of the container, which only the
   container reaches. OpenCode talks to it over HTTP, because it waits two seconds for a server at its start, and the
   proxy that the others use may take longer.
-- **The model server** is asked for its models at every start, and again before a terminal starts an agent (`GET
-  /v1/models`). When it does not answer, what it served last time counts. The chat panel's agents keep what there was at
+- **The model server** is asked for its models at every start, and again when an agent's icon starts it (`GET
+  /v1/models`), but not when it is started by hand in a shell. When it does not answer, what it served last time counts. The chat panel's agents keep what there was at
   the start: after a change of the model, restart the service. In the container this machine is `host.docker.internal`; `install.sh` puts that in place of the
   machine's own name and address. (Podman's own name for it is `host.containers.internal`, but a Basalt without an API
   key answers only to names it knows.)
@@ -127,8 +127,12 @@ notebook to the front first (`ensureScratchActive`).
   first answer counts. With none, `run_cell` runs on the server.
 - **An agent sees the researcher's edits when it reads the notebook again.** `config/AGENTS.md` tells it to do that
   before it edits or runs.
-- **The Launcher's Terminal button is the button for the agent,** because JupyterLab has no way to add an entry to the
-  Launcher from a server's configuration.
+- **The agents' icons** come from [jupyter-app-launcher](https://github.com/trungleduc/jupyter_app_launcher), which puts
+  what a file describes into the Launcher. `agents.sh` writes that file, one entry for each agent that is installed. A
+  click calls JupyterLab's own command for a new terminal, with the agent's name; the server runs the agent in a terminal
+  with such a name (`AgentTerminals` in `config/jupyter_server_config.py`), and closes it with the agent. Only an agent
+  that fails within its first three seconds waits for Enter, so that its message can be read. Entries of your own: a
+  `jp_app_launcher_*.yaml` in `jupyter_app_launcher/` in the data folder.
 - **Claude Code's status line:** `install.sh` mounts `~/git/claude-statusline` and `~/git/bash-git-prompt` read-only
   where they exist, and `agents.sh` sets up the status line and the worktrees plugin from them.
 
@@ -137,7 +141,9 @@ notebook to the front first (`ensureScratchActive`).
 | | What it does |
 |---|---|
 | `config/labconfig/default_setting_overrides.json` | puts terminals into the right sidebar, and switches off JupyterLab's question about news, which covered the agent's input line. An answer of "no" would have it look for a newer JupyterLab, so that is off too. A notebook that names no kernel gets Python, without a question in front of what the user types. The user's own settings win over it |
-| `config/custom/custom.css` | the sidebar's least width while it shows a terminal |
+| `config/labconfig/page_config.json` | switches off the part of jupyter-app-launcher that adds a second view of notebooks |
+| `config/custom/custom.css` | the sidebar's least width while it shows a terminal or the chat; two agents' logos that are black, in a dark theme |
+| `patches/launcher.py` | The chat panel is in the right sidebar, and a new chat opens there: the Launcher, the command palette and the file browser's menu use the option of jupyterlab-chat for that. jupyter-app-launcher shows logos under *Console*, reads its file at every load of the page, and runs nothing from it, nor reads one in the work folder. The changed scripts get new names, because browsers keep a script for a year |
 | `patches/open_in_background.py` | What the agent opens stays in the background, always, and what is in front stays there with the keyboard. `open_file` and `create_notebook` open with the option `background` of `jupyterlab-ai-commands`. `run_all_cells` runs the notebook that it is given and not the one in front, one cell after the other |
 | `config/jupyter_server_config.py`, `mcp_tools` | the agent's tools: jupyter-ai's, without `select_cell` and `execute_command`, which act on whatever is in front |
 

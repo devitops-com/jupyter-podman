@@ -1,9 +1,9 @@
 #!/bin/bash
 # agents.sh [PART...]: gives each agent what this container has for it: the Jupyter MCP server, with its tools allowed;
 # the workspace instructions (config/AGENTS.md); and the model server that install.sh names, if any. Run at every start
-# (entrypoint.sh) and by install-agent, for all of them: models pi codex copilot claude. Each part is a process of its own,
-# so that one that fails leaves the others alone. A terminal runs `models` before it starts an agent (agent-shell.sh): the
-# server may serve another model by then. That part ends with status 3 when there is a server that does not answer.
+# (entrypoint.sh) and by install-agent, for all of them: models pi codex copilot claude, and launcher, their icons in
+# JupyterLab. Each part is a process of its own, so that one that fails leaves the others alone. An agent's terminal runs
+# `models` before it starts the agent (agent-shell.sh): the server may serve another model by then. That part ends with status 3 when there is a server that does not answer.
 #
 # HOME belongs to the user: it is a folder of theirs, and holds the settings they make. So where an agent reads a second
 # configuration, that is what is written here (OpenCode, Codex), or a link to an extension (Pi). Claude Code and Copilot
@@ -23,7 +23,7 @@ say() { echo "[agents] $*"; }
 warn() { echo "[agents] WARNING: $*" >&2; }
 
 if [ $# = 0 ]; then
-    for part in models pi codex copilot claude; do
+    for part in models pi codex copilot claude launcher; do
         "$0" "$part" || [ "$part" = models ] || warn "$part is not completely set up"
     done
     exit 0
@@ -184,6 +184,23 @@ part_claude() {
         fi
     fi
     say "Claude Code: set up"
+}
+
+# --- the icons in JupyterLab's Launcher --------------------------------------------------------------------------------------
+# One for each agent that is here, in the file that jupyter-app-launcher reads whenever JupyterLab is loaded (JSON is YAML
+# too). The command is JupyterLab's own for a new terminal; the name has the server run the agent in it (AgentTerminals in
+# jupyter_server_config.py). The logos are those of the chat panel.
+part_launcher() {
+    local agent here=() dir=$RUN_DIR/launcher logos=/opt/venv/lib/python3.14/site-packages/jupyter_ai_acp_client/static
+    for agent in claude codex copilot opencode pi; do
+        ! command -v "$agent" > /dev/null || here+=("$agent")
+    done
+    mkdir -p "$dir"
+    jq -n --arg logos "$logos" '
+        {claude: "Claude Code", codex: "Codex", copilot: "GitHub Copilot CLI", opencode: "OpenCode", pi: "Pi"} as $names
+        | $ARGS.positional | map({title: $names[.], icon: "\($logos)/\(.).svg", catalog: "Console", type: "jupyterlab-commands",
+            source: [{label: $names[.], id: "terminal:create-new", args: {name: .}}]})' --args "${here[@]}" > "$dir/agents.$$"
+    mv "$dir/agents.$$" "$dir/jp_app_launcher_agents.yaml"
 }
 
 for part; do "part_$part"; done

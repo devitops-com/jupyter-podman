@@ -51,7 +51,7 @@ one that is not given:
                                                    (default work, data and home in ~/jupyter-ai-runner)
   --mount SRC[:DST][:ro]                           one more of your folders in the container; --no-mounts: forget those
                                                    of the last install
-  --agent NAME                                     the agent that a terminal starts (default opencode)
+  --agent NAME                                     the agent that the chat panel asks (default opencode)
   --model-server URL, --model-key-file FILE        a model server of your own; --no-model-server: none
   --listen ADDR:PORT                               default 127.0.0.1:8888; the network as well: 0.0.0.0:8888, with --tls
   --tls, --no-tls, --token-file FILE, --token, --no-token, --claude-config DIR

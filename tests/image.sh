@@ -185,15 +185,15 @@ printf '// mine\n{"permissions": [{"action": "jupyter_create_notebook", "resourc
 check "several terminals at once do not get in each other's way" main bash -c '
     for _ in $(seq 10); do for _ in 1 2 3 4; do /opt/agents.sh models > /dev/null 2>&1 & pids="$pids $!"; done; done
     for pid in $pids; do wait "$pid" || exit 1; done; jq -e .mcp /tmp/agents/opencode.json && ! ls /tmp/agents | grep "\.[0-9]"'
-# A terminal: its model server does not answer. OpenCode's asks what to do and says why; one for a plain shell does not.
+# An agent's terminal: the model server does not answer. OpenCode's asks what to do and says why; Claude Code does not use it.
 offers() {  # offers AGENT
     local out
-    out=$(podman exec -it -e MODEL_SERVER_URL=http://127.0.0.1:1 -e AGENT="$1" -w /work "$id-main" \
-        timeout -s KILL 4 bash /opt/config/agent-shell.sh < /dev/null 2>&1 || true)
+    out=$(podman exec -it -e MODEL_SERVER_URL=http://127.0.0.1:1 -w /work "$id-main" \
+        timeout -s KILL 4 bash /opt/config/agent-shell.sh "$1" < /dev/null 2>&1 || true)
     grep 'g: go on without it' <<< "$out"
 }
-check "a terminal says when the model server does not answer" offers opencode
-check "but not one that starts no agent that needs it" bash -c "$(declare -f offers); id='$id'; ! offers none"
+check "an agent's terminal says when the model server does not answer" offers opencode
+check "but not that of an agent that does not use it" bash -c "$(declare -f offers); id='$id'; ! offers claude"
 check "OpenCode: what the user forbids is forbidden, also with a comment in the file" bash -c "
     cp '$home/.config/opencode/opencode.json' '$work/mine.json'; cp '$work/deny.json' '$home/.config/opencode/opencode.json'
     podman exec -w /work '$id-main' bash -c '/opt/agents.sh models; timeout 60 opencode run \"Make a notebook named denied.ipynb\" < /dev/null'
@@ -214,13 +214,86 @@ check "the chat panel: the default agent answers" makes chat-default.ipynb pytho
 check "Pi in a terminal downloads nothing" bash -c "
     podman exec -t -w /work '$id-main' timeout 8 pi > '$work/pi.txt' 2>&1 < /dev/null || true
     grep -q stub '$work/pi.txt' && ! grep -i download '$work/pi.txt'"
-# shellcheck disable=SC2016  # for the shell in the container
-check "a JupyterLab terminal starts OpenCode" main bash -c '
-    jar=$(mktemp); curl -s -c "$jar" -o /dev/null localhost:8888/lab
-    curl -fsS -b "$jar" -H "X-XSRFToken: $(awk "/_xsrf/{print \$7}" "$jar")" -X POST localhost:8888/api/terminals
-    terminal() { ps -C opencode -o pid=,args= | grep -e --standalone; }
-    for _ in $(seq 40); do first=$(terminal) && break; sleep 0.25; done
-    sleep 4; [ -n "$first" ] && [ "$first" = "$(terminal)" ] || { ps -ef; exit 1; }'
+
+# --- the Launcher: terminals, and an icon for each agent. As the browser asks for them, over HTTP and a terminal's websocket.
+cat > "$work/lab.py" <<'PY'
+import asyncio, json, os, subprocess, sys, time
+import requests
+from tornado.httpclient import HTTPRequest
+from tornado.websocket import websocket_connect
+
+lab = requests.Session()
+lab.get("http://localhost:8888/lab")
+lab.headers["X-XSRFToken"] = lab.cookies["_xsrf"]
+def post(path, **body):
+    return lab.post(f"http://localhost:8888/{path}", json=body)
+def icons():
+    answer = post("jupyterlab-app-launcher", method="init_launcher")
+    assert answer.ok, answer.text
+    return answer.json()
+def titles():
+    return [icon["title"] for icon in icons()]
+def terminal(**body):
+    return post("api/terminals", **body).json()["name"]
+def terminals():
+    return {t["name"] for t in lab.get("http://localhost:8888/api/terminals").json()}
+def until(what, test, seconds=10):
+    end = time.time() + seconds
+    while not test():
+        assert time.time() < end, f"not seen: {what}; terminals: {terminals()}"
+        time.sleep(0.1)
+def says(name, keys, expected):  # type KEYS into the terminal NAME, and wait until it shows EXPECTED
+    async def talk():
+        cookies = "; ".join(f"{k}={v}" for k, v in lab.cookies.items())
+        socket = await websocket_connect(HTTPRequest(f"ws://localhost:8888/terminals/websocket/{name}", headers={"Cookie": cookies}))
+        shown = ""
+        await socket.write_message(json.dumps(["stdin", keys]))
+        while expected not in shown:
+            message = await asyncio.wait_for(socket.read_message(), 10)
+            assert message is not None, f"closed; it showed: {shown}"
+            kind, *rest = json.loads(message)
+            shown += rest[0] if kind == "stdout" else ""
+        socket.close()
+    asyncio.run(talk())
+def agents_here():
+    subprocess.run(["/opt/agents.sh", "launcher"], check=True)
+def opencodes():
+    return subprocess.run("ps -C opencode -o args= | grep -c -e --standalone", shell=True, capture_output=True, text=True).stdout.strip()
+BIN = os.path.expanduser("~/.local/bin")
+exec(sys.argv[1])
+PY
+lab() { main python - "$1" < "$work/lab.py"; }
+check "the Launcher has an icon for every agent, with its name and logo" lab '
+assert titles() == ["Claude Code", "Codex", "GitHub Copilot CLI", "OpenCode", "Pi"], titles()
+assert all("<svg" in icon["icon"] and icon["catalog"] == "Console" for icon in icons())'
+check "and for none that is not installed, without a restart" lab '
+os.rename(f"{BIN}/codex", f"{BIN}/../codex"); agents_here(); without = titles()
+os.rename(f"{BIN}/../codex", f"{BIN}/codex"); agents_here()
+assert without == ["Claude Code", "GitHub Copilot CLI", "OpenCode", "Pi"] and "Codex" in titles(), without'
+check "a project with a file for the Launcher in it runs no code, and has no icon" lab '
+run = "!!python/object/apply:os.system [\"touch /tmp/ran\"]"
+icon = "[{title: Theirs, type: url, source: \"http://192.0.2.1\"}]"
+os.makedirs("/data/jupyter_app_launcher")
+for file, text in (("/work/jp_app_launcher.yaml", icon), ("/work/jp_app_launcher_2.yml", run), ("/data/jupyter_app_launcher/jp_app_launcher.yaml", run)):
+    open(file, "w").write(text); here = titles() if file.startswith("/work") else post("jupyterlab-app-launcher", method="init_launcher").status_code
+    os.remove(file); assert here == 500 or len(here) == 5, here
+os.rmdir("/data/jupyter_app_launcher"); assert not os.path.exists("/tmp/ran") and len(titles()) == 5'
+# shellcheck disable=SC2016  # for the shell in the terminal
+check "a terminal is a shell, in the folder that the file browser shows" lab '
+name = terminal(cwd="clone"); says(name, "echo $0-$PWD\r", "/bin/bash-/work/clone"); assert opencodes() == "0"
+says(name, "exit\r", "exit"); until("its end", lambda: name not in terminals())'
+# shellcheck disable=SC2016  # for the shell that the test starts
+check "an agent's icon starts it in a terminal of its own, each click one more" lab '
+assert [terminal(name="opencode"), terminal(name="opencode")] == ["opencode1", "opencode2"]
+until("two OpenCodes", lambda: opencodes() == "2"); time.sleep(4); assert opencodes() == "2" and terminals() == {"opencode1", "opencode2"}
+subprocess.run("kill $(ps -C opencode -o pid=,args= | awk \"/--standalone/ {print \\$1}\")", shell=True); until("the end of both terminals", lambda: not terminals())'
+check "the terminal ends with the agent" lab '
+assert terminal(name="claude") == "claude1"; until("its end", lambda: not terminals())
+assert terminal(name="claude7") == "claude7"; until("its end", lambda: not terminals())'
+check "but one that cannot start says why, until Enter" lab '
+os.rename(f"{BIN}/copilot", f"{BIN}/../copilot"); open(f"{BIN}/copilot", "w").write("#!/bin/sh\necho no way; exit 3\n"); os.chmod(f"{BIN}/copilot", 0o755)
+name = terminal(name="copilot"); time.sleep(2); there = name in terminals(); says(name, "", "with status 3"); says(name, "\r", "\n")
+until("its end", lambda: not terminals()); os.rename(f"{BIN}/../copilot", f"{BIN}/copilot"); assert there'
 
 # --- the commercial agents: none is here, and one that the user installs gets the same as the others
 check "install-agent names them, and takes no other name" main bash -c 'install-agent | grep -q "claude update" && ! install-agent nobody'

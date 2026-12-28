@@ -13,8 +13,8 @@
 #                        another folder or file of yours in the container (repeatable; added to those of the last
 #                        install). Without DST it goes to /work/<its name>, where JupyterLab shows it. ro: read-only
 #   --no-mounts          forget those of the last install
-#   --agent NAME         the agent that a JupyterLab terminal starts: opencode (default), pi, one that install-agent
-#                        installs (claude, codex, copilot), or none
+#   --agent NAME         the agent that JupyterLab's chat panel asks unless you choose another there: opencode (default),
+#                        pi, or copilot, once install-agent has installed it. Every agent has its icon in the Launcher
 #   --model-server URL   a server of your own for OpenCode, Pi and Codex, with an OpenAI-compatible API (Codex needs
 #                        /v1/responses in it), without /v1: http://192.0.2.1:8080. The agents ask it which model it serves. Default: the Basalt that
 #                        basalt-podman has installed on this machine, if there is one
@@ -79,7 +79,7 @@ if [ -f "$conf" ]; then
 fi
 image_ref=$default_image
 cli_mounts=()
-cli_model_key='' cli_claude_config=''
+cli_model_key='' cli_claude_config='' cli_agent=''
 now=0
 check=''
 while [ $# -gt 0 ]; do
@@ -93,7 +93,7 @@ while [ $# -gt 0 ]; do
         --home-dir) home_dir=$2; shift 2 ;;
         --mount) cli_mounts+=("$2"); shift 2 ;;
         --no-mounts) mounts=(); shift ;;
-        --agent) agent=$2; shift 2 ;;
+        --agent) agent=$2 cli_agent=$2; shift 2 ;;
         --model-server) model_server=$2; model_key_file=; shift 2 ;;
         --model-key-file) cli_model_key=$2; shift 2 ;;
         --no-model-server) model_server=none; model_key_file=; shift ;;
@@ -311,7 +311,16 @@ if [ -n "$server_url" ] && [ -n "$server_key" ]; then
 elif [ -n "$cli_model_key" ]; then
     die "--model-key-file is of no use without a model server: --model-server URL"
 fi
-[[ $agent =~ ^[a-z][a-z0-9-]*$ ]] || die "--agent '$agent': the name of a program, such as opencode, pi or claude, or none"
+case $agent in
+    opencode|pi|copilot) ;;
+    # Up to v0.1.1 it named the agent that a terminal starts.
+    claude|codex|none)
+        [ -z "$cli_agent" ] || echo "install.sh: --agent $agent: the chat panel has no such agent, so OpenCode answers there." \
+                                    "In the Launcher every agent has its icon" >&2
+        agent=opencode ;;
+    *)  [ -z "$cli_agent" ] || die "--agent '$agent': opencode, pi or copilot"
+        agent=opencode ;;                           # it could be the name of any program
+esac
 
 # The one file of it that is used: the folder also holds the host's own transcripts and history.
 if [ -f "$claude_config/settings.json" ]; then
@@ -396,7 +405,7 @@ echo "installed: $dest/$name.container"
 echo "  image      $image_ref (ID ${image_id:0:12})"
 echo "  notebooks  $work_dir"
 echo "  state      $data_dir (JupyterLab), $home_dir (the agents: the container's HOME)"
-echo "  agent      $agent in a terminal, with ${server_url:-no model server of your own: log in to a provider in the agent}"
+echo "  agent      $agent in the chat panel; the agents of the image with ${server_url:-no model server of your own: log in to a provider in the agent}"
 for m in "${saved_mounts[@]}"; do echo "  mount      $m"; done
 echo "  JupyterLab $scheme://$host:$port${token_file:+, token in $token_file}"
 if [[ $address != 127.* ]] && [ "$tls" = 0 ]; then

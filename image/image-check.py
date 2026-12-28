@@ -24,7 +24,7 @@ TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname
 OTHER_ARGS = {"awk": ["-W", "version"], "bzip2": ["--help"], "clear": ["-V"], "openssl": ["version"], "sh": ["-c", ":"],
               "unzip": ["-v"], "which": ["sh"]}
 ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx bun pip pip3 ssh sudo su claude codex copilot".split()
-PACKAGES = ("ipykernel jupyter_ai jupyter_ai_acp_client jupyter_ai_runner.feed_client jupyter_ai_tools jupyter_change_feed "
+PACKAGES = ("ipykernel jupyter_ai jupyter_ai_acp_client jupyter_app_launcher jupyter_ai_runner.feed_client jupyter_ai_tools jupyter_change_feed "
             "jupyter_janitor jupyter_server_documents jupyter_server_mcp jupyterlab jupyterlab_git matplotlib.pyplot "
             "numpy plotly scipy.linalg").split()
 

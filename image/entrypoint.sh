@@ -5,9 +5,9 @@
 # systemd starts the container (quadlet/jupyter-ai-runner.container.in), and
 # this output is its journal: JupyterLab runs in the background and its server
 # logs stream here while the entrypoint waits on it.
-# The agent is started by the researcher from the JupyterLab web UI: a terminal
-# starts the one that install.sh --agent names (config/agent-shell.sh), and the
-# chat panel has OpenCode and Pi. agents.sh sets them up.
+# The agent is started by the researcher from the JupyterLab web UI: each has an
+# icon in the Launcher (config/agent-shell.sh), and the chat panel has OpenCode
+# and Pi. agents.sh sets them up.
 #
 # Runs as the host user's id, never as root: what it writes is HOME, /venv and
 # the mounted folders. PATH, HOME, VIRTUAL_ENV and the JUPYTER_* folders
@@ -100,8 +100,8 @@ for _ in $(seq 1 240); do
 done
 if [ "$ready" = 1 ]; then
     echo "[entrypoint] JupyterLab is up (${SCHEME}, port ${PORT} of the container). To talk to the agent:"
-    echo "[entrypoint]   browser: Launcher → Terminal (it starts ${AGENT:-opencode}), or the chat panel"
-    echo "[entrypoint]   host:    podman exec -it -w ${WORK_DIR} jupyter-ai-runner bash /opt/config/agent-shell.sh"
+    echo "[entrypoint]   browser: the agent's icon in the Launcher, under Console, or the chat panel"
+    echo "[entrypoint]   host:    podman exec -it -w ${WORK_DIR} jupyter-ai-runner bash /opt/config/agent-shell.sh opencode"
 elif kill -0 "$JUPYTER_PID" 2>/dev/null; then
     echo "[entrypoint] WARNING: server not confirmed up after 60s — continuing anyway" >&2
 fi

@@ -15,6 +15,7 @@ members = [
     "jupyter-janitor",
     "jupyter-podman",
 ]
+excludes = ["jupyter-server-proxy"]
 
 [[package]]
 name = "agent-client-protocol"
@@ -1002,6 +1003,21 @@ wheels = [
 ]
 
 [[package]]
+name = "jupyter-app-launcher"
+version = "0.3.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jsonschema" },
+    { name = "jupyter-server" },
+    { name = "pyyaml" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9e/4d/a8f04328cbfdf1fda1f846271500005dbaf56c3f21304eaa4f6b93dd08c2/jupyter_app_launcher-0.3.3.tar.gz", hash = "sha256:3833d5ff0d67a0112e66bf9ffcf3565202f1d65bf18ca3b6dfda4a57008dcb90", size = 165933, upload-time = "2026-11-14T21:20:30.779Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/6b/1d61792fc33c2996e7953ecc6644f4e1b3cc853cf62e63e022c2019935a8/jupyter_app_launcher-0.3.3-py3-none-any.whl", hash = "sha256:862e0d2094a1fb06fdd060e116b61fee013707e1e017305a9abfec593f1beee0", size = 53806, upload-time = "2026-11-14T21:20:26.278Z" },
+]
+
+[[package]]
 name = "jupyter-builder"
 version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1152,6 +1168,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "jupyter-ai" },
     { name = "jupyter-ai-runner" },
+    { name = "jupyter-app-launcher" },
     { name = "jupyter-change-feed" },
     { name = "jupyter-janitor" },
     { name = "jupyter-server-documents" },
@@ -1167,6 +1184,7 @@ dependencies = [
 requires-dist = [
     { name = "jupyter-ai", specifier = "==3.3.0" },
     { name = "jupyter-ai-runner", editable = "harness" },
+    { name = "jupyter-app-launcher", specifier = "==0.3.3" },
     { name = "jupyter-change-feed", editable = "change_feed" },
     { name = "jupyter-janitor", editable = "janitor" },
     { name = "jupyter-server-documents", specifier = "==0.3.3" },

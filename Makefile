@@ -10,7 +10,7 @@
 IMAGE ?= localhost/jupyter-ai-runner:latest
 # test-agents: the agents to install, of claude, codex and copilot.
 AGENTS ?= claude codex copilot
-# install, get: options for install.sh or get.sh, e.g. --agent claude.
+# install, get: options for install.sh or get.sh, e.g. --agent pi.
 OPTIONS ?=
 # test-browser: the running JupyterLab to test.
 URL ?= http://localhost:8888

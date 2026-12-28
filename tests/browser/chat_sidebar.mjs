@@ -136,6 +136,7 @@ async function launch() {
     throw new Error(`no browser: ${errors.join('; ')}`);
 }
 
+fs.mkdirSync(path.join(WORK_DIR, 'project'));
 notebook('mine', writes('mine.txt', 'x'));
 notebook('there', writes('there.txt', 'x'));
 notebook('there2', writes('there.txt', 'x'));
@@ -166,6 +167,35 @@ await check('the only notebook, made by the agent: it stays behind the launcher'
 await check('a click on its tab brings it to the front', async () => {
     await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'only.ipynb' }).click();
     await until('it, in front', now => now.front === 'only');
+});
+const card = (section, title) => page.locator('.jp-Launcher-section', { has: page.locator('.jp-Launcher-sectionTitle', { hasText: section }) })
+    .locator('.jp-LauncherCard', { has: page.getByText(title, { exact: true }) });
+await check('a new chat opens beside the notebook, and not as a tab', async () => {
+    await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'Launcher' }).click();
+    const { tabs } = await screen();
+    await page.locator('.jp-DirListing-item', { hasText: 'project' }).dblclick();
+    await page.locator('.jp-BreadCrumbs', { hasText: 'project' }).waitFor();
+    await card('Other', 'Chat').click();
+    const chat = page.locator('#jp-right-stack [id="JupyterlabChat:sidepanel"]');
+    await chat.locator('.jp-chat-input-container, [contenteditable], textarea').first().waitFor();
+    const { width } = await chat.boundingBox();
+    assert(width >= MIN_WIDTH, `the chat is ${width} px wide`);
+    assert(String((await screen()).tabs) === String(tabs), `tabs: ${(await screen()).tabs}`);
+    assert(fs.existsSync(path.join(WORK_DIR, 'project/untitled.chat')), 'it is not in the folder that the file browser shows');
+    await page.locator('.jp-BreadCrumbs-home').click();
+    await page.locator('.jp-DirListing-item', { hasText: 'mine.ipynb' }).waitFor();
+});
+await check('nor does one from the command palette', async () => {
+    const { tabs } = await screen();
+    const chats = () => fs.readdirSync(WORK_DIR).filter(file => file.endsWith('.chat')).length;
+    const before = chats();
+    await page.keyboard.press('Control+Shift+C');
+    await page.locator('#command-palette input').first().fill('Create a new chat');
+    await page.locator('#command-palette .lm-CommandPalette-item', { hasText: 'Create a new chat' }).first().click();
+    for (let i = 0; i < 100 && chats() === before; i++) await sleep(100);
+    assert(chats() === before + 1, `${chats() - before} new chats`);
+    await sleep(2000);
+    assert(String((await screen()).tabs) === String(tabs), `tabs: ${(await screen()).tabs}`);
 });
 await check('a terminal opens beside the notebook, wide enough', async () => {
     await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'Launcher' }).click();
@@ -217,6 +247,31 @@ await check('the layout is there again after a reload', async () => {
     await page.reload();
     const now = await until('a notebook, and the terminal beside it', s => s.beside, 60000);
     assert(now.chat >= MIN_WIDTH, `the terminal is ${now.chat} px wide`);
+});
+const terminals = async () => (await (await context.request.get(`${URL}/api/terminals`)).json()).map(terminal => terminal.name).sort();
+await check('the launcher has an icon for each agent that is here, with its logo', async () => {
+    await page.locator('#filebrowser [data-jp-item-name="new-launcher"]').first().click(); // it does not come back by itself
+    await until('the launcher', now => now.front === 'Launcher');
+    for (const title of ['Claude Code', 'OpenCode', 'Pi']) {
+        const logo = card('Console', title).locator('img');
+        assert(await logo.evaluate(img => img.src.startsWith('data:image/svg') && img.complete && img.naturalWidth > 0), `${title}: no logo`);
+    }
+    assert(await card('Console', 'Codex').count() === 0, 'Codex is not installed, and has an icon');
+});
+await check('a click on it starts the agent beside the notebook, and the terminal closes when the agent ends', async () => {
+    const [before, tabs, running] = [await page.locator('.jp-Terminal').count(), (await screen()).tabs, await terminals()];
+    await card('Console', 'Claude Code').click();
+    await page.locator('#jp-right-stack .jp-Terminal').nth(before).waitFor();
+    await sleep(1000);
+    await page.keyboard.type('hello\n');
+    for (let i = 0; i < 50 && !written('told.txt'); i++) await sleep(100);
+    assert(written('told.txt') === 'hello\n', `the agent was told: ${written('told.txt')}`);
+    assert(String(await terminals()) === String([...running, 'claude1'].sort()), `terminals: ${await terminals()}`);
+    await page.keyboard.type('exit\n');
+    for (let i = 0; i < 50 && await page.locator('.jp-Terminal').count() !== before; i++) await sleep(100);
+    assert(await page.locator('.jp-Terminal').count() === before, 'its terminal is still on the screen');
+    assert(String(await terminals()) === String(running), `terminals: ${await terminals()}`);
+    assert(String((await screen()).tabs) === String(tabs), `tabs: ${(await screen()).tabs}`);
 });
 await check('no error in the page', async () => assert(errors.length === 0, `${errors.length}: ${errors[0]}`));
 await browser.close();
