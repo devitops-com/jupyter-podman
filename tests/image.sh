@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/image.sh [IMAGE]: does the image work, started as the systemd unit starts it (tests/unit.sh tests the unit
 # itself)? Default localhost/jupyter-ai-runner:latest.
-# Takes about half a minute, needs no network and touches nothing of an installation: containers of its own without
+# Takes about a minute, needs no network and touches nothing of an installation: containers of its own without
 # network, on throwaway folders. Four of them, side by side:
 #
 #   main   as the host user's id, on state that an older image left behind; most of what follows is asked of this one
@@ -11,6 +11,7 @@
 set -euo pipefail
 
 image=${1:-localhost/jupyter-ai-runner:latest}
+tests=$(cd "$(dirname "$0")" && pwd)
 podman image exists "$image" || { echo "tests/image.sh: no image $image: ./build.sh makes it" >&2; exit 2; }
 work=$(mktemp -d)
 id=jupyter-image-test-$$
@@ -28,19 +29,34 @@ check() {  # check DESCRIPTION COMMAND...: the command has to succeed
 as_me=(--userns=keep-id --user "$(id -u):$(id -g)" --cap-drop=all --security-opt=no-new-privileges --network=none)
 main() { podman exec -i -w /work "$id-main" "$@"; }
 
-# --- what an older image left: root's HOME in the plugin records, no trust in /work, a settings.json for all to read
-mkdir -p "$work"/{work,data,config,state/claude-home/plugins}
-echo '{"numStartups": 7, "mcpServers": {"mine": {"type": "stdio", "command": "x"}}}' > "$work/state/claude.json"
-echo '{"p": [{"installPath": "/root/.claude/plugins/cache/p"}]}' > "$work/state/claude-home/plugins/installed_plugins.json"
-echo '{}' > "$work/state/claude-home/settings.json"; chmod 644 "$work/state/claude-home/settings.json"
+# --- a HOME with what the user has there: Claude Code's state, from an older image that was root's (its HOME is in the
+# plugin records, its instructions are in CLAUDE.md); settings of their own for each agent; and the commercial agents,
+# which are only names here (tests/agents.sh installs the real ones): agents.sh sets up those that it finds.
+home=$work/home
+mkdir -p "$work"/{work,data,config,host-claude} "$home"/{.claude/plugins,.copilot,.codex/packages/standalone/install.lock.d} \
+    "$home"/{.config/opencode,.local/bin,.local/state/opencode,.pi/agent}
+echo '{"numStartups": 7, "mcpServers": {"mine": {"type": "stdio", "command": "x"}}}' > "$home/.claude.json"
+echo '{"p": [{"installPath": "/root/.claude/plugins/cache/p"}]}' > "$home/.claude/plugins/installed_plugins.json"
+echo '# Workspace instructions for agents' > "$home/.claude/CLAUDE.md"
+echo '{}' > "$home/.claude/settings.json"; chmod 644 "$home/.claude/settings.json"
+printf '// Written by Copilot\n{"trustedFolders": ["/mine"]}\n' > "$home/.copilot/config.json"
+echo 'not JSON' > "$home/.copilot/mcp-config.json"
+echo '{"mcp": {"servers": {"mine": {"type": "remote", "url": "http://127.0.0.1:1/", "enabled": false}}}}' > "$home/.config/opencode/opencode.json"
+echo 'Pi: my own instructions' > "$home/.pi/agent/AGENTS.md"
+echo '{"pid": 1}' > "$home/.local/state/opencode/service.json"
+for agent in claude codex copilot; do printf '#!/bin/sh\necho "%s, a stand-in"\n' "$agent" > "$home/.local/bin/$agent"; done
+chmod +x "$home"/.local/bin/*
 # The live documents are saved to disk every half second. Not in this test: what the stop saves has to be seen.
 echo '{"YRoomFileAPI": {"min_poll_interval": 600}}' > "$work/config/jupyter_server_config.json"
-mkdir "$work/host-claude"
 echo '{"env": {"ANTHROPIC_AUTH_TOKEN": "not-a-token", "ANTHROPIC_BASE_URL": "http://10.9.8.7:8080/x"}, "permissions": {"deny": ["WebSearch"]}}' \
     > "$work/host-claude/settings.json"
+printf 'stub-key\na second line\n' > "$work/model-key"
+mkdir -p "$home/.local/state/jupyter-ai-runner"     # the model server is not up yet: what it served last time counts
+echo '{"id": "stub", "context": 65536}' > "$home/.local/state/jupyter-ai-runner/model.json"
 
 podman run -d --name "$id-main" "${as_me[@]}" --stop-timeout=60 \
-    -v "$work/work:/work" -v "$work/data:/data" -v "$work/state:/claude-state" \
+    -v "$work/work:/work" -v "$work/data:/data" -v "$home:/home/jupyter" -v "$tests:/tests:ro" \
+    -e MODEL_SERVER_URL=http://127.0.0.1:18080 -v "$work/model-key:/run/secrets/model-key:ro" \
     -v "$work/host-claude/settings.json:/opt/host-claude-config/settings.json:ro" -e HOST_ADDRESSES=192.0.2.1,10.9.8.7 -v "$work/config:/test-config:ro" -e JUPYTER_CONFIG_PATH=/test-config \
     "$image" > /dev/null
 (umask 077 && echo secret > "$work/token")
@@ -117,7 +133,7 @@ cells = ["!uv pip install --offline -q /work/addon-1.0-py3-none-any.whl && echo 
 nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(c) for c in cells])
 NotebookClient(nb, timeout=60, kernel_name="python3").execute()
 out = str([c.outputs for c in nb.cells]); print(out[:600])
-sys.exit(not ("installed" in out and "42 /home/jupyter/.venv 1.0" in out and "image/png" in out))
+sys.exit(not ("installed" in out and "42 /venv 1.0" in out and "image/png" in out))
 PY
 main python - < "$work/wheel.py"
 check "a notebook runs: packages, a plot, !command, uv pip install" main python - < "$work/notebook.py"
@@ -125,7 +141,44 @@ check "a notebook runs: packages, a plot, !command, uv pip install" main python 
 check "jupyter nbconvert" main bash -c 'echo "{\"cells\": [], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}" > /tmp/n.ipynb
     [ -d ~/.ipython ] && jupyter nbconvert --to html /tmp/n.ipynb && [ -s /tmp/n.html ]'
 
-# --- the agent's side: a JupyterLab terminal, Claude Code, its configuration, the MCP server through the proxy
+# --- the agents of the image: from a prompt, through the model server and the MCP server, to a notebook
+podman exec -d "$id-main" python -I /tests/model_stub.py 18080 stub-key /tmp/stub.log > /dev/null
+# shellcheck disable=SC2016  # for the shell in the container
+check "the stand-in for the model server answers, with the key alone" main bash -c '
+    status() { curl -s -o /dev/null -w "%{http_code}" "$@" 127.0.0.1:18080/v1/models; }
+    for _ in $(seq 40); do [ "$(status -H "Authorization: Bearer stub-key")" = 200 ] && break; sleep 0.25; done
+    [ "$(status -H "Authorization: Bearer stub-key")" = 200 ] && [ "$(status)" = 401 ]'
+makes() {  # makes NAME COMMAND...: the command, which asks for a notebook NAME, succeeds, and the notebook is the host user's
+    local name=$1; shift
+    main "$@" < /dev/null && [ -O "$work/work/$name" ] && jq -e '.nbformat == 4' "$work/work/$name"
+}
+# shellcheck disable=SC2016  # the $names are jq's
+told() {  # told TOOL: what the model got in the first request of the last session: the instructions once, and TOOL
+    main jq -se --arg tool "$1" '. as $all | ([range(length) | select($all[.].messages | all(.role != "tool"))] | last) as $first
+        | $all[$first] | (.tools | map(.function.name) | index($tool)) != null
+        and ([.messages[] | select(.role == "system" or .role == "developer").content | tostring | scan("# Workspace instructions for agents")] | length) == 1' /tmp/stub.log
+}
+check "OpenCode makes a notebook"          makes opencode.ipynb timeout 60 opencode run "Make a notebook named opencode.ipynb"
+check "OpenCode: has the notebook tools, and the instructions once" told jupyter_run_cell
+check "OpenCode: nothing is left running"  main bash -c '! pgrep -x opencode'
+# `debug config` starts OpenCode's background service, which would stay.
+check "OpenCode: the user's own settings count too" main bash -c 'opencode debug config > /tmp/config; opencode service stop; grep "127.0.0.1:1/" /tmp/config'
+check "OpenCode: the user's file is as it was" grep -qx '{"mcp": {"servers": {"mine": {"type": "remote", "url": "http://127.0.0.1:1/", "enabled": false}}}}' "$home/.config/opencode/opencode.json"
+check "Pi makes a notebook"                makes pi.ipynb timeout 60 pi -p "Make a notebook named pi.ipynb"
+check "Pi: has the notebook tools, and the instructions once" told mcp__jupyter__run_cell
+check "Pi: the user's own instructions count too" main grep -q 'Pi: my own instructions' /tmp/stub.log
+check "Pi: the model's context and images, from the server" main bash -c 'pi --list-models | grep -E "^local +stub +65\.5K .* yes *$"'
+check "the chat panel: OpenCode"           makes chat-opencode.ipynb python /tests/chat.py OpenCodeAcpPersona "Make a notebook named chat-opencode.ipynb" "The notebook is there."
+check "the chat panel: Pi"                 makes chat-pi.ipynb python /tests/chat.py PiAcpPersona "Make a notebook named chat-pi.ipynb" "The notebook is there."
+check "neither has downloaded a search tool" main bash -c '[ ! -e ~/.pi/agent/bin ] && ! find ~/.cache/opencode ~/.local/share/opencode -name "rg*" | grep .'
+# shellcheck disable=SC2016  # for the shell in the container
+check "a JupyterLab terminal starts OpenCode" main bash -c '
+    jar=$(mktemp); curl -s -c "$jar" -o /dev/null localhost:8888/lab
+    curl -fsS -b "$jar" -H "X-XSRFToken: $(awk "/_xsrf/{print \$7}" "$jar")" -X POST localhost:8888/api/terminals
+    for _ in $(seq 40); do ps -C opencode -o args= | grep -e --standalone && exit; sleep 0.25; done; ps -ef; exit 1'
+
+# --- the commercial agents: none is here, and one that the user installs gets the same as the others
+check "install-agent names them, and takes no other name" main bash -c 'install-agent | grep -q "claude update" && ! install-agent nobody'
 cat > "$work/mcp.py" <<'PY'
 import asyncio, json, os
 from fastmcp import Client
@@ -135,24 +188,26 @@ async def main():
     async with Client(StdioTransport(server["command"], server["args"], env=server["env"])) as c:
         names = {t.name for t in await c.list_tools()}
         assert {"create_notebook", "read_notebook", "edit_cell"} <= names, names
-        await c.call_tool("create_notebook", {"file_path": "made-by-agent.ipynb"})
 asyncio.run(main())
 PY
-check "the MCP proxy finds the server, and makes a notebook" main python - < "$work/mcp.py"
-check "the notebook is the host user's file" test -O "$work/work/made-by-agent.ipynb"
+check "Claude Code: finds the MCP server"  main python - < "$work/mcp.py"
+check "Claude Code: the user's .claude.json is kept" main jq -e '.numStartups == 7 and .mcpServers.mine
+    and .mcpServers.jupyter.command == "/opt/venv/bin/jupyter-server-mcp-proxy" and .projects["/work"].hasTrustDialogAccepted' /home/jupyter/.claude.json
 # shellcheck disable=SC2016  # for the shell in the container
-check "a JupyterLab terminal starts Claude Code" main bash -c '
-    jar=$(mktemp); curl -s -c "$jar" -o /dev/null localhost:8888/lab
-    curl -fsS -b "$jar" -H "X-XSRFToken: $(awk "/_xsrf/{print \$7}" "$jar")" -X POST localhost:8888/api/terminals
-    for _ in $(seq 40); do pgrep -x claude && exit; sleep 0.25; done; ps -ef; exit 1'
-check "claude.json: the image's entries added, the user's kept" main jq -e '.numStartups == 7 and .mcpServers.mine
-    and .mcpServers.jupyter.command == "/opt/venv/bin/jupyter-server-mcp-proxy" and .projects["/work"].hasTrustDialogAccepted' /claude-state/claude.json
-# shellcheck disable=SC2016  # for the shell in the container
-check "settings.json: the jupyter tools allowed, the host's rules kept" main bash -c \
+check "Claude Code: the jupyter tools allowed, the host's rules kept" main bash -c \
     'jq -e ".permissions == {deny: [\"WebSearch\"], allow: [\"mcp__jupyter\"]}" ~/.claude/settings.json && [ "$(stat -c %a ~/.claude/settings.json)" = 600 ]'
-check "settings.json: the host's address becomes one that leads there" \
+check "Claude Code: the host's address becomes one that leads there" \
     main bash -c 'jq -e ".env.ANTHROPIC_BASE_URL == \"http://host.containers.internal:8080/x\"" ~/.claude/settings.json'
-check "plugin records no longer name /root" main bash -c '! grep -r /root ~/.claude/plugins && grep -q /home/jupyter/.claude ~/.claude/plugins/installed_plugins.json'
+check "Claude Code: the instructions are a rule, no longer CLAUDE.md" main bash -c '[ ! -e ~/.claude/CLAUDE.md ] && cmp ~/.claude/rules/jupyter.md /opt/config/AGENTS.md'
+check "Claude Code: plugin records no longer name /root" main bash -c '! grep -r /root ~/.claude/plugins && grep -q /home/jupyter/.claude ~/.claude/plugins/installed_plugins.json'
+check "Codex: the model server, the MCP server, no lock left" main bash -c 'python -c "
+import tomllib; c = tomllib.load(open(\"/etc/codex/config.toml\", \"rb\"))
+assert c[\"model\"] == \"stub\" and c[\"model_context_window\"] == 65536, c
+assert c[\"model_providers\"][\"local\"][\"base_url\"] == \"http://127.0.0.1:18080/v1\", c
+assert c[\"mcp_servers\"][\"jupyter\"][\"default_tools_approval_mode\"] == \"approve\", c
+" && [ ! -e ~/.codex/packages/standalone/install.lock.d ] && cmp ~/.codex/AGENTS.md /opt/config/AGENTS.md'
+check "Copilot: trusts /work beside the user's folders" main jq -e '.trustedFolders == ["/mine", "/work"]' /home/jupyter/.copilot/config.json
+check "Copilot: a file that is not JSON is left as it is" main grep -qx 'not JSON' /home/jupyter/.copilot/mcp-config.json
 
 # --- a room is freed: the notebook runs on afterwards, and what cannot be saved is not thrown away
 cat > "$work/janitor.py" <<'PY'

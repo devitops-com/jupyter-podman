@@ -1,11 +1,12 @@
 # Workspace instructions for agents
 
-You are working in a **jupyter-ai-runner** container. A researcher talks to you
-(Claude Code); you drive JupyterLab notebooks on their behalf.
+You are working in a **jupyter-ai-runner** container. A researcher talks to you;
+you drive JupyterLab notebooks on their behalf.
 
 ## How to work with Jupyter
 
-- Use the `jupyter` MCP server tools to **create, edit, and run notebooks**:
+- Use the tools of the `jupyter` MCP server to **create, edit, and run notebooks**
+  (your client may put a prefix before their names):
   `create_notebook`, `add_cell`, `insert_cell`, `edit_cell`, `delete_cell`,
   `select_cell`, `run_cell`, `run_all_cells`, `read_notebook`,
   `read_notebook_cells`, `read_cell`, `open_file`, `get_active_notebook`.
@@ -36,12 +37,13 @@ You are working in a **jupyter-ai-runner** container. A researcher talks to you
   tab** — they run through the frontend command toolkit, and fail with "No
   JupyterLab web client is connected" when none is open. `run_cell` runs on the
   server and needs no tab: when the researcher isn't watching, run the cells one
-  by one with it, or ask them to open a tab.
-  **Never use `read_cell_image`, and never paste plot images into the
-  conversation** — the model backend has no vision support, and a single image
-  block in the history makes every later request fail (`400 … cannot read
-  images`), bricking the session. Verify plotting cells by their data/text
-  outputs instead; the researcher can see the picture in JupyterLab.
+  by one with it, or ask them to open a tab. `run_all_cells` on a notebook that
+  is not open yet reports success and runs nothing: `open_file` first, and check
+  the outputs afterwards.
+- **`read_cell_image` puts a picture into the conversation.** Use it only if you
+  can read images: a model without vision refuses the picture, and with it every
+  later request of the session (`400 … cannot read images`). If in doubt, verify
+  a plot by its data and text outputs; the researcher sees the picture.
 - Prefer small, targeted edits over rewriting whole notebooks. Keep reusable
   code in `.py` modules; use notebooks for exploration and results.
 
@@ -57,22 +59,21 @@ You are working in a **jupyter-ai-runner** container. A researcher talks to you
 
 ## Internet
 
-- This container has **full internet access**. Fetch web content with `WebFetch`
-  or `curl`.
-- The backend's server-side `WebSearch` may be unavailable; prefer `WebFetch` or
-  `curl` for web content.
+- This container has **full internet access**. Fetch web content with your
+  client's fetch tool or `curl`. A web search that runs on the model's server may
+  be unavailable.
 
 ## Environment
 
 - Python 3.14. Installed: numpy, scipy, matplotlib, plotly. Jupyter root
   directory: `/work`.
 - **Install Python packages with `uv pip install <package>`** (in a notebook:
-  `!uv pip install <package>`). They go to `~/.venv`, the venv that notebooks and
+  `!uv pip install <package>`). They go to `/venv`, the venv that notebooks and
   terminals run on, and are gone after a container restart. There is no `pip`,
   and `uv pip list` shows only what was added, not the packages above. Packages
   of the image keep their version; if another one is really needed:
   `env -u UV_CONSTRAINT uv pip install <package>`, then restart the kernel.
 - You are not root, and the image has no `apt`, no compiler and no Node.js:
   only packages that come as wheels can be installed. The tools at hand are
-  bash, git, ssh, curl (no wget), jq, openssl and the usual text and file tools.
-- The model backend is the basalt proxy (`ANTHROPIC_BASE_URL`), model `qwen4`.
+  bash, git, ssh, curl (no wget), jq, rg, fd, openssl and the usual text and file
+  tools.

@@ -974,12 +974,15 @@ wheels = [
 name = "jupyter-ai-runner"
 version = "0.1.0"
 source = { editable = "harness" }
-dependencies = [
+
+[package.optional-dependencies]
+claude = [
     { name = "claude-agent-sdk" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "claude-agent-sdk", specifier = ">=0.2.205" }]
+requires-dist = [{ name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.205" }]
+provides-extras = ["claude"]
 
 [[package]]
 name = "jupyter-ai-tools"
@@ -1147,7 +1150,6 @@ name = "jupyter-podman"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "claude-agent-sdk" },
     { name = "jupyter-ai" },
     { name = "jupyter-ai-runner" },
     { name = "jupyter-change-feed" },
@@ -1163,7 +1165,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "claude-agent-sdk", specifier = "==0.2.205" },
     { name = "jupyter-ai", specifier = "==3.3.0" },
     { name = "jupyter-ai-runner", editable = "harness" },
     { name = "jupyter-change-feed", editable = "change_feed" },

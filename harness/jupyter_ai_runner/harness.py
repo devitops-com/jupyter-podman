@@ -20,14 +20,22 @@ import json
 import os
 import time
 
-from claude_agent_sdk import (
-    AssistantMessage,
-    ClaudeAgentOptions,
-    ClaudeSDKClient,
-    ResultMessage,
-    TextBlock,
-    ToolUseBlock,
-)
+try:
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ClaudeAgentOptions,
+        ClaudeSDKClient,
+        ResultMessage,
+        TextBlock,
+        ToolUseBlock,
+    )
+except ImportError:
+    # Not in the image, like Claude Code itself: both are under Anthropic's terms.
+    raise SystemExit(
+        "This needs Claude Code and its SDK, which are not in the image:\n"
+        "  install-agent claude\n"
+        "  uv pip install --no-binary claude-agent-sdk claude-agent-sdk"
+    )
 
 from .feed_client import FeedClient
 

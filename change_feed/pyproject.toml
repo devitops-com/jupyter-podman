@@ -7,6 +7,7 @@ name = "jupyter-change-feed"
 version = "0.1.0"
 description = "Push-based notebook change feed: JSD YDoc observer -> unix socket, for <=10 ms agent reaction without polling"
 requires-python = ">=3.11"
+license = "MIT"
 dependencies = [
     "jupyter_server>=2.0",
     "jupyter_server_documents>=0.3.3,<0.4.0",

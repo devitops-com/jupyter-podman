@@ -1,5 +1,6 @@
 backups/
 data/
 claude-data/
+home/
 # runtime state, not project source
 work/

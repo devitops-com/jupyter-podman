@@ -3,7 +3,7 @@
 #
 # Usage:
 #   ./run.sh                 # test http://localhost:8888
-#   ./run.sh http://10.10.0.9:8888   # test a different origin
+#   ./run.sh https://192.0.2.1:8888   # test a different origin
 #   npm run explore          # discover/verify DOM selectors (dump + screenshots)
 #
 # Env:

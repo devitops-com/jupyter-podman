@@ -10,8 +10,6 @@ dependencies = [
     "jupyter-server-documents==0.3.3",
     "jupyterlab-notebook-awareness==0.2.0",
     "jupyterlab-git==0.55.0",
-    # The SDK's wheel carries the Claude Code program itself; the image has no other copy of it.
-    "claude-agent-sdk==0.2.205",
     "numpy==2.5.5",
     "scipy==1.18.1",
     "matplotlib==3.11.2",

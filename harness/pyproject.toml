@@ -7,12 +7,12 @@ name = "jupyter-ai-runner"
 version = "0.1.0"
 description = "Agent harness: Claude Agent SDK REPL + push change-feed injection for Jupyter"
 requires-python = ">=3.11"
-dependencies = [
-    "claude-agent-sdk>=0.2.205",
-]
+license = "MIT"
+dependencies = []
 
-[project.scripts]
-jupyter-ai-runner = "jupyter_ai_runner.harness:main"
+# Not in the image: the SDK is under Anthropic's commercial terms, and its wheel carries the Claude Code program.
+[project.optional-dependencies]
+claude = ["claude-agent-sdk>=0.2.205"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["jupyter_ai_runner"]

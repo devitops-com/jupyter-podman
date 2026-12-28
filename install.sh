@@ -5,15 +5,23 @@
 # Options not given are taken from the last install (saved in ~/.config/jupyter-ai-runner/install.conf), else from the
 # defaults below, so a plain `./install.sh --now` after a rebuild keeps them.
 #
-#   --work-dir DIR       the notebooks: JupyterLab's root folder, /work (default ./work of this checkout)
-#   --data-dir DIR       JupyterLab's settings, workspaces and databases (default ./data)
-#   --state-dir DIR      Claude Code's state: transcripts, history, plugins (default ./claude-data)
+#   --work-dir DIR       the notebooks: JupyterLab's root folder, /work (default work/ below the folder named at the end)
+#   --data-dir DIR       JupyterLab's settings, workspaces and databases (default data/)
+#   --home-dir DIR       the container's HOME: the agents' logins, sessions and settings, and the agents that
+#                        install-agent installs (default home/)
 #   --mount SRC[:DST][:ro]
 #                        another folder or file of yours in the container (repeatable; replaces the saved list). Without
 #                        DST it goes to /work/<its name>, where JupyterLab shows it. ro: read-only
 #   --no-mounts          drop the saved list of --mount
-#   --claude-config DIR  the Claude Code configuration whose settings.json the agent takes over: the model server, its
-#                        token, the theme. That one file is mounted, read-only (default ~/.claude-basalt)
+#   --agent NAME         the agent that a JupyterLab terminal starts: opencode (default), pi, one that install-agent
+#                        installs (claude, codex, copilot), or none
+#   --model-server URL   a server of your own for OpenCode, Pi and Codex, with an OpenAI-compatible API, without /v1:
+#                        http://192.0.2.1:8080. The agents ask it which model it serves. Default: the Basalt that
+#                        basalt-podman has installed on this machine, if there is one
+#   --model-key-file F   the server's API key is F's first line
+#   --no-model-server    none: log in to a provider in the agent itself
+#   --claude-config DIR  for Claude Code, if you install it: a configuration folder whose settings.json it takes over, such
+#                        as the model server and its token. That one file is mounted, read-only (default ~/.claude-basalt)
 #   --listen ADDR:PORT   where JupyterLab listens (default 127.0.0.1:8888: this machine alone; 0.0.0.0:8888: the LAN as
 #                        well, which takes --tls: browsers run cells only over https or on localhost)
 #   --token-file FILE    the token that JupyterLab asks for, on FILE's first line. Default: one is made on the first
@@ -22,25 +30,36 @@
 #   --no-token           no token: JupyterLab, and with it a shell with the agent's credentials, is open to every user of
 #                        this machine. Only with --listen 127.0.0.1:PORT
 #   --tls, --no-tls      https with a self-signed certificate, or plain http (default)
-#   --image REF          the image to run (default localhost/jupyter-ai-runner:latest). The unit names its ID, so a
-#                        later rebuild changes nothing until install.sh runs again
+#   --image REF          the image to run (default: localhost/jupyter-ai-runner:latest, or the release's). The unit names
+#                        its ID, so a later rebuild changes nothing until install.sh runs again. It is not saved
 #   --now                (re)start the service, and wait until it is up. A restart ends the running kernels
+#   --check              check that this host can run the service, and install nothing
+#
+# The three folders are made where they are missing. Their default place is this checkout, and for a release (get.sh)
+# ~/jupyter-ai-runner. On a host with SELinux podman labels them, and what --mount names, for containers.
 #
 # Needs podman 5.3 with a systemd user session, and no root. ~/git/claude-statusline and ~/git/bash-git-prompt are
-# mounted read-only where they exist: the status line and the worktrees plugin (image/entrypoint.sh).
+# mounted read-only where they exist: a status line and a plugin for Claude Code (image/agents.sh).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "install.sh: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; }
 name=jupyter-ai-runner
+# In a release's install.sh these three are the release's own: .github/scripts/release-assets.sh writes them.
+docs=https://github.com/devitops-com/jupyter-podman/blob/main
+default_image=localhost/jupyter-ai-runner:latest
+folders=$here
 conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/$name
 conf=$conf_dir/install.conf
 
 # Defaults, then the last install's options, then this command line.
-work_dir=$here/work
-data_dir=$here/data
-state_dir=$here/claude-data
+work_dir=$folders/work
+data_dir=$folders/data
+home_dir=$folders/home
+agent=opencode
+model_server=auto
+model_key_file=
 claude_config=$HOME/.claude-basalt
 listen=127.0.0.1:8888
 token_file=$conf_dir/token
@@ -49,26 +68,33 @@ mounts=()
 if [ -f "$conf" ]; then
     while IFS='=' read -r k v; do
         case $k in
-            work_dir) work_dir=$v ;; data_dir) data_dir=$v ;; state_dir) state_dir=$v ;;
+            work_dir) work_dir=$v ;; data_dir) data_dir=$v ;; home_dir) home_dir=$v ;;
             claude_config) claude_config=$v ;; listen) listen=$v ;; token_file) token_file=$v ;; tls) tls=$v ;;
+            agent) agent=$v ;; model_server) model_server=$v ;; model_key_file) model_key_file=$v ;;
             mount) mounts+=("$v") ;;
         esac
     done < "$conf"
 fi
-image_ref=localhost/$name:latest
+image_ref=$default_image
 cli_mounts=()
+cli_model_key=''
 now=0
+check=''
 while [ $# -gt 0 ]; do
     case $1 in
-        --work-dir|--data-dir|--state-dir|--mount|--claude-config|--listen|--token-file|--image)
+        --work-dir|--data-dir|--home-dir|--mount|--agent|--model-server|--model-key-file|--claude-config|--listen|--token-file|--image)
             [ $# -ge 2 ] || die "$1 needs a value" ;;
     esac
     case $1 in
         --work-dir) work_dir=$2; shift 2 ;;
         --data-dir) data_dir=$2; shift 2 ;;
-        --state-dir) state_dir=$2; shift 2 ;;
+        --home-dir) home_dir=$2; shift 2 ;;
         --mount) cli_mounts+=("$2"); shift 2 ;;
         --no-mounts) mounts=(); shift ;;
+        --agent) agent=$2; shift 2 ;;
+        --model-server) model_server=$2; model_key_file=; shift 2 ;;
+        --model-key-file) cli_model_key=$2; shift 2 ;;
+        --no-model-server) model_server=none; model_key_file=; shift ;;
         --claude-config) claude_config=$2; shift 2 ;;
         --listen) listen=$2; shift 2 ;;
         --token-file) token_file=$2; shift 2 ;;
@@ -78,20 +104,37 @@ while [ $# -gt 0 ]; do
         --no-tls) tls=0; shift ;;
         --image) image_ref=$2; shift 2 ;;
         --now) now=1; shift ;;
+        --check) check=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option $1 (--help lists them)" ;;
     esac
 done
 [ ${#cli_mounts[@]} -eq 0 ] || mounts=("${cli_mounts[@]}")
+[ -z "$cli_model_key" ] || model_key_file=$cli_model_key
 
 # What the host has to have.
-command -v podman > /dev/null || die "podman is not installed"
+command -v podman > /dev/null || die "podman is not installed ($docs/README.md#requirements)"
 version=$(podman --version)
 # 5.3: the first whose containers reach the host's own ports (host.containers.internal), where the model server may be
 [[ $version =~ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] && [ $((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2])) -ge 5003 ] \
     || die "needs podman 5.3.0 or newer, not '$version'"
 systemctl --user show-environment > /dev/null 2>&1 \
     || die "no systemd user session here (systemctl --user fails): log in as the user itself, not through su or sudo"
+# systemd runs the first generator of a name that it finds, in this order.
+quadlet=''
+for folder in /etc/systemd/user-generators /usr/local/lib/systemd/user-generators /usr/lib/systemd/user-generators; do
+    [ -n "$quadlet" ] || [ ! -x "$folder/podman-user-generator" ] || quadlet=$folder/podman-user-generator
+done
+[ -n "$quadlet" ] || die "podman's Quadlet generator (podman-user-generator) is in none of systemd's generator folders"
+# UserNS=keep-id maps the user's subordinate IDs (/etc/subuid, /etc/subgid) into the container.
+ranges=$(podman unshare cat /proc/self/uid_map) || die "rootless podman cannot make a user namespace here (podman unshare fails)"
+[ "$(wc -l <<< "$ranges")" -gt 1 ] \
+    || die "rootless podman has no subordinate user IDs for $(id -un). As root: usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(id -un)"
+selinux=''; [ ! -e /sys/fs/selinux/enforce ] || selinux=1
+if [ -n "$check" ]; then
+    echo "install.sh: this host can run the service: $version${selinux:+, SELinux}"
+    exit 0
+fi
 
 # Every value goes into a unit line. Paths: ":" would split a Volume=, "%" is a systemd specifier, "$" an expansion.
 plain_path() { case $1 in *[%\$:[:space:]]*|"") die "$2 '$1': empty, or ':', '%', '\$' or whitespace in the path" ;; esac; }
@@ -103,17 +146,47 @@ own_folder() {                                      # own_folder VARIABLE WHAT: 
     plain_path "$path" "$2 folder"
     printf -v "$1" %s "$path"
 }
+first_home=''; [ -d "$home_dir" ] || first_home=1
 own_folder work_dir notebook
 own_folder data_dir data
-own_folder state_dir state
+own_folder home_dir home
 
 [[ $listen =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}):([0-9]{1,5})$ ]] \
     || die "--listen '$listen': expected ADDR:PORT, such as 0.0.0.0:8888 or 127.0.0.1:8888"
 address=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]}
 [ -n "$token_file" ] || [[ $address == 127.* ]] || die "--no-token is for this machine alone: --listen 127.0.0.1:$port"
 
+# Claude Code's state as the images before this one had it, in the checkout. Copied: the old folder stays as it is.
+if [ -n "$first_home" ] && [ -d "$here/claude-data/claude-home" ]; then
+    cp -a "$here/claude-data/claude-home" "$home_dir/.claude"
+    [ ! -f "$here/claude-data/claude.json" ] || cp -a "$here/claude-data/claude.json" "$home_dir/.claude.json"
+    echo "install.sh: copied Claude Code's state from $here/claude-data to $home_dir; the old folder is not used any more"
+fi
+
+# On a host with SELinux a container reads and writes only what is labelled for containers. podman labels a mount's
+# source itself when the mount asks for it (the z option), which takes one that is the user's own. Another one (a
+# read-only or shared file system, somebody else's folder) has to carry the label already.
+label_option() {                                    # label_option PATH: ",z" or nothing
+    local home
+    [ -n "$selinux" ] || return 0
+    if [ -O "$1" ] && { [ -f "$1" ] || [ -w "$1" ]; }; then
+        home=$(realpath -e "$HOME")
+        # a folder is labelled with all that is in it
+        case $home/ in "${1%/}"/*) die "SELinux: $1 is your home folder, or holds it, and would be labelled for containers with all that is in it" ;; esac
+        printf ',z'
+        return 0
+    fi
+    case $(stat -c %C "$1" 2> /dev/null) in
+        *:container_file_t:*|*:container_ro_file_t:*) ;;
+        *) die "SELinux: $1 is not labelled for containers, and is not yours to label. As root: chcon -R -t container_file_t $1" ;;
+    esac
+}
 volumes=''
-volume() { volumes+="Volume=$1:$2:$3"$'\n'; }       # volume SRC DST ro|rw
+volume() {                                          # volume SRC DST ro|rw
+    local label
+    label=$(label_option "$1")
+    volumes+="Volume=$1:$2:$3$label"$'\n'
+}
 # A disk or a share of its own may not be there yet when systemd starts the service at boot, and its empty mount point
 # would be mounted in its place. Quadlet's RequiresMountsFor= does not help: a user's systemd knows a mount only once
 # it is there. So the service itself looks, and is tried again (Restart=on-failure) until it is.
@@ -127,7 +200,10 @@ wait_for() {                                        # wait_for SRC
     line="ExecStartPre=$(command -v mountpoint) -q $point"$'\n'
     [[ $waits == *"$line"* ]] || waits+=$line
 }
-wait_for "$work_dir"; wait_for "$data_dir"; wait_for "$state_dir"
+for folder in "$work_dir:/work" "$data_dir:/data" "$home_dir:/home/jupyter"; do
+    volume "${folder%:*}" "${folder##*:}" rw
+    wait_for "${folder%:*}"
+done
 saved_mounts=()
 targets=' '
 for m in "${mounts[@]}"; do
@@ -141,7 +217,7 @@ for m in "${mounts[@]}"; do
     [[ $dst == /* ]] || die "--mount '$m': the target $dst is not an absolute path"
     dst=$(realpath -ms "$dst")
     case $dst/ in
-        /|/work/|/data/|/claude-state/|/home/jupyter/|/tmp/) die "--mount '$m': the container has its own $dst; take a folder below it" ;;
+        /|/work/|/data/|/home/|/home/jupyter/|/venv/|/tmp/) die "--mount '$m': the container has its own $dst; take a folder below it" ;;
         /opt/*|/usr/*|/etc/*|/bin/*|/sbin/*|/lib/*|/lib64/*|/var/*|/proc/*|/sys/*|/dev/*|/run/*)
             die "--mount '$m': $dst belongs to the image" ;;
     esac
@@ -151,13 +227,47 @@ for m in "${mounts[@]}"; do
     wait_for "$src"
     saved_mounts+=("$src:$dst:$mode")
 done
+# The model server. The container has a network of its own, where this machine is host.containers.internal and its own
+# addresses lead back into the container.
+mapfile -t host_names < <(hostname -I 2> /dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$')
+host_names+=("$(uname -n)" "$(uname -n).local")
+server_url='' server_key=$model_key_file
+case $model_server in
+    none) ;;
+    auto)                                           # what basalt-podman's install.sh saved
+        basalt=${XDG_CONFIG_HOME:-$HOME/.config}/basalt-podman/install.conf
+        if [ -f "$basalt" ]; then
+            published=$(sed -n 's/^publish=//p' "$basalt")
+            if [[ $published == 127.* || $published == "[::1]"* ]]; then
+                echo "install.sh: warning: Basalt listens on $published, where the container does not reach it: no model server for" \
+                     "the agents (install Basalt with --publish 0.0.0.0:${published##*:}, or name one with --model-server)" >&2
+            else
+                server_url=http://host.containers.internal:${published##*:}
+                [ -n "$server_key" ] || server_key=$(sed -n 's/^api_key_file=//p' "$basalt")
+            fi
+        fi ;;
+    *)
+        [[ $model_server =~ ^(https?://)([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])((:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?)$ ]] \
+            || die "--model-server '$model_server': expected a URL such as http://192.0.2.1:8080"
+        server_url=$model_server
+        for h in localhost "${host_names[@]}"; do
+            [ "$h" != "${BASH_REMATCH[2]}" ] || server_url=${BASH_REMATCH[1]}host.containers.internal${BASH_REMATCH[3]}
+        done
+        [[ ${BASH_REMATCH[2]} != 127.* ]] || server_url=${BASH_REMATCH[1]}host.containers.internal${BASH_REMATCH[3]}
+        server_url=${server_url%/}; server_url=${server_url%/v1} ;;
+esac
+if [ -n "$server_url" ] && [ -n "$server_key" ]; then
+    server_key=$(realpath -e "$server_key") || die "the key file of the model server is missing"
+    plain_path "$server_key" "--model-key-file"
+    volume "$server_key" /run/secrets/model-key ro
+fi
+[[ $agent =~ ^[a-z][a-z0-9-]*$ ]] || die "--agent '$agent': the name of a program, such as opencode, pi or claude, or none"
+
 # The one file of it that is used: the folder also holds the host's own transcripts and history.
 if [ -f "$claude_config/settings.json" ]; then
     claude_config=$(realpath -e "$claude_config")
     settings=$(realpath -e "$claude_config/settings.json"); plain_path "$settings" "--claude-config"
     volume "$settings" /opt/host-claude-config/settings.json ro
-else
-    echo "install.sh: warning: no $claude_config/settings.json: the agent knows no model server (--claude-config DIR)" >&2
 fi
 for repo in claude-statusline bash-git-prompt; do
     [ ! -d "$HOME/git/$repo" ] || volume "$(realpath -e "$HOME/git/$repo")" "/opt/$repo" ro
@@ -178,7 +288,7 @@ if [ -n "$token_file" ]; then
 fi
 
 # The image: pinned by ID, so the unit keeps running this build whatever its tag points to later.
-podman image exists "$image_ref" || die "image $image_ref missing: ./build.sh makes it"
+podman image exists "$image_ref" || die "image $image_ref missing: podman pull it, or build it with ./build.sh in a checkout"
 image_id=$(podman image inspect "$image_ref" --format '{{.Id}}')
 
 # Render into a temporary file beside the unit and move it into place only when complete.
@@ -191,11 +301,10 @@ tls_env=''; [ "$tls" = 0 ] || tls_env=JUPYTER_TLS=1
 fill() { unit=${unit//"@$1@"/"$2"}; }
 fill IMAGE_NOTE "$image_ref"; fill IMAGE "$image_id"; fill UID "$(id -u)"; fill GID "$(id -g)"
 fill LISTEN "$address:$port"; fill TLS "$tls_env"
-# The names under which the agent's settings may mean this machine (image/entrypoint.sh).
-mapfile -t host_names < <(hostname -I 2> /dev/null | tr ' ' '\n' | grep -E '^[0-9.]+$')
-host_names+=("$(uname -n)" "$(uname -n).local")
+fill AGENT "$agent"; fill MODEL_SERVER "${server_url:+MODEL_SERVER_URL=$server_url}"
+# The names under which Claude Code's settings may mean this machine (image/agents.sh).
 fill HOST_ADDRESSES "$(IFS=,; echo "${host_names[*]}")"
-fill WORK_DIR "$work_dir"; fill DATA_DIR "$data_dir"; fill STATE_DIR "$state_dir"; fill VOLUMES "${volumes%$'\n'}"
+fill VOLUMES "${volumes%$'\n'}"
 fill WAITS "${waits%$'\n'}"
 [[ ! $unit =~ @[A-Z_]+@ ]] || die "unfilled placeholder ${BASH_REMATCH[0]} in the unit"
 printf '%s\n' "$unit" > "$tmp"
@@ -205,15 +314,15 @@ mv "$tmp" "$dest/$name.container"
 # Save the options for the next run.
 mkdir -p "$conf_dir"
 {
-    printf '%s=%s\n' work_dir "$work_dir" data_dir "$data_dir" state_dir "$state_dir" claude_config "$claude_config" \
-        listen "$listen" token_file "$token_file" tls "$tls"
+    printf '%s=%s\n' work_dir "$work_dir" data_dir "$data_dir" home_dir "$home_dir" claude_config "$claude_config" \
+        agent "$agent" model_server "$model_server" model_key_file "$model_key_file" listen "$listen" token_file "$token_file" tls "$tls"
     [ ${#saved_mounts[@]} -eq 0 ] || printf 'mount=%s\n' "${saved_mounts[@]}"
 } > "$conf"
 
 systemctl --user daemon-reload
 if [ "$(systemctl --user show "$name.service" -p LoadState --value)" != loaded ]; then
     echo "install.sh: podman's Quadlet generator made no $name.service out of $dest/$name.container. It says:" >&2
-    /usr/lib/systemd/user-generators/podman-user-generator -dryrun -user 2>&1 > /dev/null | sed 's/^/  /' >&2 || true
+    "$quadlet" -dryrun -user 2>&1 > /dev/null | sed 's/^/  /' >&2 || true
     die "the service is not installed"
 fi
 
@@ -222,7 +331,8 @@ host=$address; [ "$address" != 0.0.0.0 ] || host=localhost
 echo "installed: $dest/$name.container"
 echo "  image      $image_ref (ID ${image_id:0:12})"
 echo "  notebooks  $work_dir"
-echo "  state      $data_dir (JupyterLab), $state_dir (Claude Code)"
+echo "  state      $data_dir (JupyterLab), $home_dir (the agents: the container's HOME)"
+echo "  agent      $agent in a terminal, with ${server_url:-no model server of your own: log in to a provider in the agent}"
 for m in "${saved_mounts[@]}"; do echo "  mount      $m"; done
 echo "  JupyterLab $scheme://$host:$port${token_file:+, token in $token_file}"
 if [[ $address != 127.* ]] && [ "$tls" = 0 ]; then

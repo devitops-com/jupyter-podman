@@ -1,19 +1,25 @@
 # The jupyter-ai-runner image: JupyterLab with live collaboration, the Jupyter MCP server, this repository's server
-# extensions, and Claude Code, which drives the notebooks. Three stages, on the pattern of basalt-podman:
+# extensions, and two coding agents, OpenCode and Pi, which drive the notebooks. On the pattern of basalt-podman:
 #
 #   pyvenv    uv at one version, from astral.sh, the CPython 3.14 it manages, and the venv from uv.lock: every
-#             package at one version, by its hash. Claude Code comes with it: the program inside the wheel of
-#             claude-agent-sdk, so uv.lock pins that too, and the image holds it once
+#             package at one version, by its hash
+#   opencode  OpenCode, compiled here from its source, without a part that is not open source
+#   pi        Pi, its release program, and the adapter through which JupyterLab's chat talks to it
 #   toolbox   the command-line tools an agent and a terminal need, as files taken out of Debian's packages
-#   runtime   distroless (Debian's libc, libstdc++, OpenSSL, CA certificates, time zones), plus the two above
+#   runtime   distroless (Debian's libc, libstdc++, OpenSSL, CA certificates, time zones), plus the four above
 #
-# Unlike Basalt's image this one has a shell, on purpose: a JupyterLab terminal is one, Claude Code does not start
-# its Bash tool without one, and `!command` in a notebook runs one. What it does not have: a system Python (the one
-# Python is the CPython 3.14 that uv manages), a package manager, a compiler, Perl, Node.js, pip, a setuid program,
-# or anything that runs as root.
+# The image is published, so everything in it may be passed on: no agent with commercial terms, and the licence of each
+# part goes with it (/usr/share/licenses, /usr/share/doc/*/copyright). image-check.py looks for both. The commercial
+# agents a user installs with install-agent, from their vendors, into HOME.
 #
-# Nothing in the image is writable for the user it runs as, but for HOME and the mount points. Python packages that
-# the agent installs go to a venv in HOME, on top of the image's (entrypoint.sh).
+# Unlike Basalt's image this one has a shell, on purpose: a JupyterLab terminal is one, the agents run their commands
+# in one, and `!command` in a notebook runs one. What it does not have: a system Python (the one Python is the CPython
+# 3.14 that uv manages), a package manager, a compiler, Perl, Node.js, pip, a setuid program, or anything that runs as
+# root.
+#
+# Nothing in the image is writable for the user it runs as, but for HOME, /venv and the mount points. HOME is a mounted
+# folder and outlives the container: the agents' logins, sessions and own programs are there. /venv does not: Python
+# packages that are added go there, on top of the image's (entrypoint.sh).
 
 ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:latest
@@ -59,22 +65,143 @@ RUN /opt/venv/bin/python patches/jsd295_hotfix.py \
 COPY change_feed/ change_feed/
 COPY harness/ harness/
 COPY janitor/ janitor/
-# constraints.txt: uv does not see this venv's packages from the one in HOME, and would put the newest numpy over the
+# constraints.txt: uv does not see this venv's packages from the one in /venv, and would put the newest numpy over the
 # image's for anything that needs numpy. As constraints (UV_CONSTRAINT below) they keep the versions they have here.
 RUN uv sync --locked --no-dev --no-editable --python "${PYTHON_VERSION}" \
  && uv export --frozen --no-dev --no-emit-workspace --no-hashes --no-header --no-annotate > /opt/venv/constraints.txt
 
-# Notebooks run on the venv in HOME, which sees every package of this one and takes new ones.
+# Notebooks run on /venv, which sees every package of this one and takes new ones.
 COPY config/kernel.json /opt/venv/share/jupyter/kernels/python3/kernel.json
 
 # The CPython that uv manages ships pip, which would install past both venvs; scanners also report what it vendors.
+# _dbm goes because of the licence of the Berkeley DB in it, which asks for the source of whatever uses it; `dbm` then
+# takes SQLite.
 RUN set -eux; \
     for d in /usr/local/python/cpython-*/; do \
         [ -L "${d%/}" ] && continue; \
         rm -rf "$d"lib/python3.*/site-packages/pip "$d"lib/python3.*/site-packages/pip-*.dist-info \
-               "$d"lib/python3.*/ensurepip/_bundled "$d"bin/pip "$d"bin/pip3 "$d"bin/pip3.*; \
+               "$d"lib/python3.*/ensurepip/_bundled "$d"bin/pip "$d"bin/pip3 "$d"bin/pip3.* \
+               "$d"lib/python3.*/lib-dynload/_dbm.*.so; \
     done; \
     ! /opt/venv/bin/python -c "import pip" 2> /dev/null
+
+# The licences of uv, and of the libraries that are compiled into this CPython (it has only Python's own with it).
+RUN set -eu; \
+    mkdir -p /licenses/uv /licenses/cpython; \
+    for f in LICENSE-APACHE LICENSE-MIT; do \
+        curl -fsSL --retry 3 -o "/licenses/uv/$f" "https://raw.githubusercontent.com/astral-sh/uv/${UV_VERSION}/$f"; \
+    done; \
+    build=$(cat /usr/local/python/cpython-"${PYTHON_VERSION}"-*/BUILD); \
+    for n in bzip2 cpython expat fontconfig freetype libX11 libXau libXft libXrender libedit libffi liblzma libuuid \
+             libxcb mpdecimal ncurses openssl-3 sqlite tcl tix zlib-ng zlib zstd; do \
+        curl -fsSL --retry 3 -o "/licenses/cpython/LICENSE.$n.txt" \
+            "https://raw.githubusercontent.com/astral-sh/python-build-standalone/$build/LICENSE.$n.txt"; \
+    done
+
+# ---------------------------------------------------------------- the agents' stages
+# Bun, the JavaScript runtime that both agents are compiled with; build-time only. The baseline build on x86-64: what
+# it compiles then runs on processors without AVX2 as well.
+FROM ${DEBIAN_IMAGE} AS bun
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl jq unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ARG BUN_VERSION=1.4.4
+ARG BUN_SHA256_AMD64=e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76
+ARG BUN_SHA256_ARM64=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+ARG BUN_LICENSE_SHA256=362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) name=bun-linux-x64-baseline sha=$BUN_SHA256_AMD64 ;; \
+        arm64) name=bun-linux-aarch64 sha=$BUN_SHA256_ARM64 ;; \
+        *) echo "no build of the agents for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/$name.zip"; \
+    mkdir -p /licenses/bun; \
+    curl -fsSL --retry 3 -o /licenses/bun/LICENSE.md "https://raw.githubusercontent.com/oven-sh/bun/bun-v${BUN_VERSION}/LICENSE.md"; \
+    printf '%s  %s\n' "$sha" /tmp/bun.zip "$BUN_LICENSE_SHA256" /licenses/bun/LICENSE.md | sha256sum -c -; \
+    unzip -q -j /tmp/bun.zip "$name/bun" -d /usr/local/bin; \
+    rm /tmp/bun.zip; \
+    [ "$(bun --version)" = "$BUN_VERSION" ]
+
+COPY image/notices.sh /usr/local/bin/notices
+
+# OpenCode from its source (MIT). Its own release program cannot be passed on: Anthropic's Agent SDK, which is under
+# commercial terms, is compiled into it, for running Claude Code from within OpenCode. The source has a stand-in for it
+# (made for Cloudflare's workerd) that says "unavailable"; the jq line makes it the one that is compiled in, and fails
+# when the source no longer has the two. Left out as well: OpenCode's web interface, and its copy of ripgrep (the image
+# has Debian's). The packages come at the versions and hashes of OpenCode's own lock file. All in one step, so that the
+# source and a gigabyte of packages stay in no layer.
+FROM bun AS opencode
+
+ARG OPENCODE_VERSION=2.6.7
+ARG OPENCODE_SHA256=0f77d5d2b259c8149bc89bbb5ef4d18cc659f336c64bca553aa8f103f2ef1f1c
+# hadolint ignore=DL3003
+RUN set -eu; \
+    mkdir -p /src /licenses/opencode; \
+    curl -fsSL --retry 3 -o /tmp/opencode.tgz "https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v${OPENCODE_VERSION}"; \
+    echo "$OPENCODE_SHA256  /tmp/opencode.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/opencode.tgz --strip-components=1 --no-same-owner -C /src; \
+    cd /src; \
+    sdk='.imports["#claude-agent-sdk"]'; \
+    jq -e "$sdk.workerd and $sdk.default" packages/core/package.json > /dev/null; \
+    jq "$sdk.default = $sdk.workerd" packages/core/package.json > /tmp/package.json; \
+    cp /tmp/package.json packages/core/package.json; \
+    export OPENCODE_VERSION OPENCODE_CHANNEL=latest HUSKY=0 CI=1; \
+    bun install --frozen-lockfile --ignore-scripts --filter '@opencode/cli'; \
+    baseline=''; [ "$(uname -m)" != x86_64 ] || baseline=--baseline; \
+    (cd packages/cli && bun run script/build.ts --single $baseline --skip-install --skip-web-ui --skip-ripgrep); \
+    install -D -m 0755 packages/cli/dist/cli-linux-*/bin/opencode /opencode/usr/local/bin/opencode; \
+    install -m 0644 LICENSE /licenses/opencode/; \
+    find node_modules -path '*/@anthropic-ai/claude-agent-sdk*' -prune -exec rm -rf {} +; \
+    notices node_modules > /licenses/opencode/THIRD-PARTY.txt; \
+    media=$(find node_modules -name FFMPEG-SOURCE.md | sed -n 1p); \
+    if [ -n "$media" ]; then mkdir /licenses/opencode/opentui; cp "$media" "$(dirname "$media")"/LICENSE* /licenses/opencode/opentui/; fi; \
+    cd /; rm -rf /src /tmp/* /root/.bun /root/.cache; \
+    /opencode/usr/local/bin/opencode --version | grep -F "${OPENCODE_VERSION}"
+
+# Pi, its release program (MIT), with the files it needs beside it. Without one of its examples: that has a game compiled
+# into it whose licence is another. pi-acp, the adapter for JupyterLab's chat (MIT), is one file of JavaScript, made here
+# from the packages in image/pi-acp/bun.lock.
+FROM bun AS pi
+
+ARG TARGETARCH
+ARG PI_VERSION=1.12.0
+ARG PI_SHA256_AMD64=993e539ef8b49a0b90e6ea2bf343521af1f340917e4bbeef66c30b71711a0966
+ARG PI_SHA256_ARM64=5c3c02ebf6df79153b7dba9642b57f42868e00bc6439f43c258b80bb6ac270b7
+ARG PI_LICENSE_SHA256=4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7
+ARG PI_LOCK_SHA256=723aded789de275b7270d54bd36f651275f070aa0f063001518df7536c740b85
+# hadolint ignore=DL3003
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) arch=x64 sha=$PI_SHA256_AMD64 ;; *) arch=arm64 sha=$PI_SHA256_ARM64 ;; esac; \
+    release="https://github.com/earendil-works/pi/releases/download/v${PI_VERSION}"; \
+    mkdir -p /licenses/pi /tmp/pi; cd /tmp/pi; \
+    curl -fsSL --retry 3 -o /tmp/pi.tgz "$release/pi-linux-$arch.tar.gz"; \
+    curl -fsSL --retry 3 -o package.json "$release/pi-coding-agent-install-package.json"; \
+    curl -fsSL --retry 3 -o package-lock.json "$release/pi-coding-agent-install-package-lock.json"; \
+    curl -fsSL --retry 3 -o /licenses/pi/LICENSE "https://raw.githubusercontent.com/earendil-works/pi/v${PI_VERSION}/LICENSE"; \
+    printf '%s  %s\n' "$sha" /tmp/pi.tgz "$PI_LICENSE_SHA256" /licenses/pi/LICENSE "$PI_LOCK_SHA256" package-lock.json | sha256sum -c -; \
+    tar -xzf /tmp/pi.tgz --no-same-owner -C /opt; \
+    rm -r /opt/pi/examples/extensions/doom-overlay; \
+    bun install --ignore-scripts; \
+    notices node_modules > /licenses/pi/THIRD-PARTY.txt; \
+    cd /; rm -rf /tmp/* /root/.bun; \
+    /opt/pi/pi --version | grep -F "${PI_VERSION}"
+WORKDIR /src
+COPY image/pi-acp/ ./
+RUN set -eu; \
+    bun install --frozen-lockfile --ignore-scripts --production; \
+    bun build pi-acp-entry.js --target=bun --outfile=/opt/pi-acp/pi-acp.js; \
+    install -m 0644 node_modules/pi-acp/package.json /opt/pi-acp/; \
+    mkdir -p /licenses/pi-acp; \
+    notices node_modules > /licenses/pi-acp/THIRD-PARTY.txt; \
+    rm -rf node_modules /root/.bun; \
+    install -D -m 0755 pi-acp.sh /links/usr/local/bin/pi-acp; \
+    ln -s /opt/pi/pi /links/usr/local/bin/pi
 
 # ---------------------------------------------------------------- toolbox stage
 FROM ${DISTROLESS_IMAGE} AS distroless
@@ -88,16 +215,24 @@ COPY --from=distroless /var/lib/dpkg/status.d/ /tmp/distroless/
 # apt works out what these tools need beyond what distroless holds: it is shown distroless's own package list as the
 # installed one (without the dependencies distroless leaves out itself). The packages are unpacked, never installed,
 # so no maintainer script runs; what those would have set up and is needed here is made by hand below. Each one's
-# record goes to /var/lib/dpkg/status.d, where distroless keeps its own and where scanners look for them.
+# record goes to /var/lib/dpkg/status.d, where distroless keeps its own and where scanners look for them, and its
+# copyright file stays, as the licences ask.
 #
 # /opt/config/migrated: without this marker every `jupyter` command, once there is an ~/.ipython, looks for files of
 # IPython 3 to move and then writes the marker itself, into a folder that is read-only here, and fails.
 #
+# ripgrep and fd are for the agents, which search with them, and download their own where they find none.
+#
+# /etc/codex/config.toml: Codex reads the system's configuration there. A link, because the user of the container cannot
+# write to /etc: agents.sh writes the file.
+#
 # Left out although git asks for it: Perl, for git's mail, Subversion and similar commands; 60 MB nothing here calls.
-ARG TOOLS="bash bzip2 coreutils curl dash debianutils diffutils file findutils git grep gzip hostname jq less libc-bin \
-mawk ncurses-base ncurses-bin openssh-client openssl patch procps sed tar unzip xz-utils"
+# And what openssh-client asks for to make user accounts, which are not made here.
+ARG TOOLS="bash bzip2 coreutils curl dash debianutils diffutils fd-find file findutils git grep gzip hostname jq less \
+libc-bin mawk ncurses-base ncurses-bin openssh-client openssl patch procps ripgrep sed tar unzip xz-utils"
 ARG WITHOUT="git-man init-system-helpers libgdbm-compat4t64 libgdbm6t64 liberror-perl libperl5.40 perl perl-base \
-perl-modules-5.40"
+perl-modules-5.40 adduser base-passwd debconf libaudit-common libaudit1 libcap-ng0 libdb5.3t64 libdebconfclient0 \
+libpam-modules libpam-modules-bin libpam0g libsemanage-common libsemanage2 libsepol2 login.defs passwd"
 RUN set -eu; \
     mkdir -p /tmp/debs /rootfs/var/lib/dpkg/status.d; \
     for record in /tmp/distroless/*; do \
@@ -119,15 +254,18 @@ RUN set -eu; \
         dpkg-deb -f "$deb" > "/rootfs/var/lib/dpkg/status.d/$name"; \
         dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./md5sums > "/rootfs/var/lib/dpkg/status.d/$name.md5sums"; \
     done; \
-    rm -rf /rootfs/usr/share/doc /rootfs/usr/share/man /rootfs/usr/share/info /rootfs/usr/share/locale \
+    find /rootfs/usr/share/doc -mindepth 2 ! -type d ! -name copyright -delete; \
+    find /rootfs/usr/share/doc -mindepth 1 -type d -empty -delete; \
+    rm -rf /rootfs/usr/share/man /rootfs/usr/share/info /rootfs/usr/share/locale \
            /rootfs/usr/share/lintian /rootfs/usr/share/bash-completion; \
     find /rootfs -xdev -type f -perm /6000 -exec chmod ug-s {} +; \
     ln -s mawk /rootfs/usr/bin/awk; \
     ln -s which.debianutils /rootfs/usr/bin/which; \
-    mkdir -p /rootfs/usr/local/bin; \
-    ln -s /opt/venv/lib/python3.14/site-packages/claude_agent_sdk/_bundled/claude /rootfs/usr/local/bin/claude; \
-    mkdir -p /rootfs/home/jupyter /rootfs/work /rootfs/data /rootfs/claude-state; \
-    chmod 1777 /rootfs/home/jupyter /rootfs/work /rootfs/data /rootfs/claude-state; \
+    ln -s fdfind /rootfs/usr/bin/fd; \
+    mkdir -p /rootfs/etc/codex; \
+    ln -s /tmp/agents/codex.toml /rootfs/etc/codex/config.toml; \
+    mkdir -p /rootfs/home/jupyter /rootfs/venv /rootfs/work /rootfs/data; \
+    chmod 1777 /rootfs/home/jupyter /rootfs/venv /rootfs/work /rootfs/data; \
     mkdir -p /rootfs/opt/config; \
     echo "nothing to migrate" > /rootfs/opt/config/migrated
 
@@ -140,12 +278,31 @@ COPY --from=toolbox /rootfs/ /
 COPY --from=pyvenv /usr/local/python /usr/local/python
 COPY --from=pyvenv /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
 COPY --from=pyvenv /opt/venv /opt/venv
+COPY --from=pyvenv /licenses/ /usr/share/licenses/
 
-# HOME is mode 1777, so the container can run as the host user's id, whatever that id is. The runtime directory is not
-# in /data: what it holds (the files by which the MCP proxy finds the server) describes processes, and must end with them.
+# The agents: OpenCode is one program; Pi is one with files beside it, under /opt.
+COPY --from=opencode /opencode/ /
+COPY --from=opencode /licenses/ /usr/share/licenses/
+COPY --from=pi /opt/pi /opt/pi
+COPY --from=pi /opt/pi-acp /opt/pi-acp
+COPY --from=pi /links/ /
+COPY --from=pi /licenses/ /usr/share/licenses/
+
+# HOME and /venv are mode 1777, so the container can run as the host user's id, whatever that id is. The runtime
+# directory is not in /data: what it holds (the files by which the MCP proxy finds the server) describes processes, and
+# must end with them.
+#
+# PATH: what the user installs goes before what the image has: ~/.local/bin is where the vendors' installers put their
+# programs, ~/.opencode/bin where OpenCode's does. It is set here and not in a shell's profile, because JupyterLab's chat
+# looks for the agents as well.
+#
+# OPENCODE_*: the configuration that agents.sh writes, beside the user's own; no update of the copy in the image, which
+# cannot be written to (one that the user installed is updated with `opencode upgrade`); and no free models of
+# OpenCode's own service: it takes one of them by itself where no other model is set up, and the prompts would go there.
+# PI_SKIP_VERSION_CHECK: the same for Pi's update notice.
 ENV HOME=/home/jupyter \
-    VIRTUAL_ENV=/home/jupyter/.venv \
-    PATH=/home/jupyter/.venv/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
+    VIRTUAL_ENV=/venv \
+    PATH=/home/jupyter/.local/bin:/home/jupyter/.opencode/bin:/venv/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
     SHELL=/bin/bash \
     LANG=C.UTF-8 \
     UV_PYTHON_INSTALL_DIR=/usr/local/python \
@@ -156,10 +313,14 @@ ENV HOME=/home/jupyter \
     JUPYTER_DATA_DIR=/data \
     JUPYTER_RUNTIME_DIR=/tmp/jupyter-runtime \
     JUPYTER_CHANGE_FEED_SOCKET=/tmp/jupyter-ai-runner-feed.sock \
-    DISABLE_AUTOUPDATER=1
+    OPENCODE_CONFIG=/tmp/agents/opencode.json \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_DISABLE_FREE_MODELS=1 \
+    PI_SKIP_VERSION_CHECK=1
 
 COPY config/ /opt/config/
-COPY --chmod=0755 image/entrypoint.sh image/health.sh /opt/
+COPY --chmod=0755 image/entrypoint.sh image/health.sh image/agents.sh /opt/
+COPY --chmod=0755 image/install-agent.sh /usr/local/bin/install-agent
 
 # This image, checked (image-check.py), as the user it runs as. It leaves nothing behind: what the programs it starts
 # write to HOME would be nobody's files there, in the way of the host user's id.
@@ -167,6 +328,18 @@ USER 65534:65534
 RUN --mount=type=bind,source=image/image-check.py,target=/image-check.py \
     --mount=type=tmpfs,target=/home/jupyter --mount=type=tmpfs,target=/tmp \
     ["/opt/venv/bin/python", "-I", "/image-check.py"]
+
+ARG IMAGE_VERSION=dev
+ARG IMAGE_REVISION=unknown
+ARG IMAGE_SOURCE=https://github.com/devitops-com/jupyter-podman
+# podman's layer cache keys a LABEL step on its text, not on the argument values in it (a RUN step keys on them): this
+# no-op RUN makes new values rebuild the labels instead of reusing a cached step with the old ones.
+RUN ["/opt/venv/bin/python", "-I", "-c", "pass"]
+LABEL org.opencontainers.image.title="jupyter-ai-runner" \
+      org.opencontainers.image.description="JupyterLab, driven by a coding agent" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      org.opencontainers.image.revision="${IMAGE_REVISION}" \
+      org.opencontainers.image.source="${IMAGE_SOURCE}"
 
 # Not root by default: a plain `podman run` gets nobody; the systemd unit runs it as the host user's id
 # (UserNS=keep-id), so the files in the mounted folders stay the user's own.

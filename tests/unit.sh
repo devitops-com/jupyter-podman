@@ -44,13 +44,13 @@ unit=$work/home/.config/containers/systemd/jupyter-ai-runner.container
 conf=$work/home/.config/jupyter-ai-runner/install.conf
 
 # shellcheck disable=SC2088  # install.sh expands the tilde, as a value out of its saved options has one
-check "install.sh writes the unit" install --work-dir "$work/w" --data-dir "$work/d" --state-dir "$work/s" \
+check "install.sh writes the unit" install --work-dir "$work/w" --data-dir "$work/d" --home-dir "$work/h" \
     --mount '~/project' --mount "$disk:/work/readonly:ro"
 check "a second run without options keeps them" bash -c "cp '$unit' '$work/first'; $(declare -f install); \
     work='$work' repo='$repo' image='$image' install && cmp '$unit' '$work/first' && grep -c ^mount= '$conf'"
 check "the token is the user's alone, and not in the unit" bash -c "[ \"\$(stat -c %a '$work/home/.config/jupyter-ai-runner/token')\" = 600 ] \
     && [ -s '$unit' ] && ! grep -qF \"\$(cat '$work/home/.config/jupyter-ai-runner/token')\" '$unit'"
-for target in /work //work /work/../work /data /opt/config /opt/host-claude-config /run/secrets/jupyter-token; do
+for target in /work //work /work/../work /data /home/jupyter /venv /opt/config /opt/host-claude-config /run/secrets/jupyter-token; do
     check "refuses a mount over $target" refused install --mount "$disk:$target"
 done
 printf '  \nx\n' > "$work/blank"
@@ -58,6 +58,40 @@ check "refuses a blank token"             refused install --token-file "$work/bl
 check "refuses no token on the network"  refused install --no-token --listen 0.0.0.0:8888
 check "refuses a folder that is not there" refused install --mount "$work/nowhere"
 check "refuses a path that breaks the unit" refused install --work-dir "$work/a b"
+check "refuses a model server that is no URL" refused install --model-server 192.0.2.1
+# The model server: its URL as the container reaches it, and its key. In the unit it ends up in, and nothing of the key.
+serves() {  # serves URL ARGUMENTS...: with these, the unit has this MODEL_SERVER_URL ('' for none)
+    local url=$1; shift
+    install "$@" && [ "$(sed -n 's/.*MODEL_SERVER_URL=\([^ ]*\).*/\1/p' "$unit")" = "$url" ]
+}
+echo 'not-a-key' > "$work/key"
+check "a model server elsewhere"          serves http://192.0.2.1:8080 --model-server http://192.0.2.1:8080/v1/
+check "one on this machine"               serves http://host.containers.internal:8080 --model-server "http://$(uname -n):8080" --model-key-file "$work/key"
+check "its key is mounted"                grep -qx "Volume=$work/key:/run/secrets/model-key:ro" "$unit"
+check "a second run keeps both"           bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    serves http://host.containers.internal:8080 && grep -qx 'Volume=$work/key:/run/secrets/model-key:ro' '$unit'"
+check "none"                              bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    serves '' --no-model-server && ! grep -q model-key '$unit'"
+mkdir -p "$work/home/.config/basalt-podman"
+printf 'publish=0.0.0.0:8099\napi_key_file=%s\n' "$work/key" > "$work/home/.config/basalt-podman/install.conf"
+check "the Basalt of this machine is found" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    serves http://host.containers.internal:8099 --model-server auto && grep -qx 'Volume=$work/key:/run/secrets/model-key:ro' '$unit'"
+printf 'publish=127.0.0.1:8099\n' > "$work/home/.config/basalt-podman/install.conf"
+check "but not one that the container cannot reach" bash -c "$(declare -f install serves); work='$work' repo='$repo' image='$image' unit='$unit'
+    serves '' | grep . && install 2>&1 | grep -q 'does not reach it'"
+rm -r "$work/home/.config/basalt-podman"
+check "--agent"                           bash -c "$(declare -f install); work='$work' repo='$repo' image='$image' install --agent pi && grep -q 'AGENT=pi ' '$unit'"
+check "refuses an agent that is no name"  refused install --agent 'pi; true'
+check "--check installs nothing"          bash -c "rm '$unit'; $(declare -f install); work='$work' repo='$repo' image='$image' install --check && [ ! -e '$unit' ]; r=\$?
+    work='$work' repo='$repo' image='$image' install > /dev/null; exit \$r"
+# Claude Code's state as an older version of this repository had it, beside install.sh
+mkdir -p "$work/checkout"/{quadlet,claude-data/claude-home}; cp "$repo/install.sh" "$work/checkout/"; cp "$repo"/quadlet/* "$work/checkout/quadlet/"
+echo session > "$work/checkout/claude-data/claude-home/history.jsonl"; echo '{}' > "$work/checkout/claude-data/claude.json"
+check "an older version's Claude Code state is copied, once" bash -c "$(declare -f install); work='$work' repo='$work/checkout' image='$image'
+    install --home-dir '$work/checkout/home' && [ -s '$work/checkout/home/.claude/history.jsonl' ] \
+    && [ -e '$work/checkout/home/.claude.json' ] && [ -s '$work/checkout/claude-data/claude-home/history.jsonl' ]
+    echo newer > '$work/checkout/home/.claude/history.jsonl'; install && grep -qx newer '$work/checkout/home/.claude/history.jsonl'"
+check "back to the first options"         install --home-dir "$work/h" --agent opencode
 [ -f "$unit" ] || { echo "tests/unit.sh: no unit, nothing more to test" >&2; exit 1; }
 
 # The service, as Quadlet makes it. For the test: another name, no network, no start at boot.
@@ -96,8 +130,10 @@ check "the host's Claude settings are there, read-only, and nothing else of that
     [ \"\$(podman exec $service ls -A /opt/host-claude-config)\" = settings.json ] &&
     ! podman exec $service bash -c 'echo >> /opt/host-claude-config/settings.json'"
 check "a mounted folder is there, and written to as the user" bash -c "podman exec $service bash -c 'grep -qx mine /work/project/file && touch /work/project/new' && [ -O '$work/home/project/new' ]"
+check "HOME is the user's folder: what is there outlives the container" bash -c "podman exec $service bash -c 'mkdir -p ~/.local/bin && printf \"#!/bin/sh\\necho mine\\n\" > ~/.local/bin/mine && chmod +x ~/.local/bin/mine' && [ -O '$work/h/.local/bin/mine' ]"
 check "a read-only one is read-only" bash -c "podman exec $service grep -qx shared /work/readonly/file && ! podman exec $service touch /work/readonly/new"
 check "restart" systemctl --user restart "$service"
+check "a program installed into HOME is there again, and in PATH" bash -c "[ \"\$(podman exec $service mine)\" = mine ]"
 check "systemctl stop" systemctl --user stop "$service"
 check "it ended by itself" bash -c "
     [ \"\$(systemctl --user show $service -p Result --value)\" = success ] &&

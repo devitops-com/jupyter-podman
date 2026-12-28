@@ -97,12 +97,22 @@ with open(_key_file, "rb") as _f:
 # memory, until the container stops.
 c.YRoomManager.auto_free_interval = 10**9
 
-# --- JupyterLab terminals start a Claude Code session ------------------------
+# --- the agents, in the chat panel and in terminals ---------------------------
+# The chat panel offers every agent it finds a program for: OpenCode and Pi, and
+# Copilot where it has been installed. Without a default the first message goes
+# to none of them.
+_personas = {"opencode": "OpenCodeAcpPersona", "pi": "PiAcpPersona", "copilot": "CopilotAcpPersona"}
+_agent = os.environ.get("AGENT", "opencode")
+c.PersonaManager.default_persona_id = (
+    f"jupyter-ai-personas::jupyter_ai_acp_client::{_personas.get(_agent, _personas['opencode'])}"
+)
+# Each agent has the Jupyter MCP server in its own configuration (image/agents.sh),
+# for the terminal too. The chat would hand it over once more.
+c.PersonaManager.builtin_mcp_servers = []
+
 # The Launcher's Terminal button is the "talk to the agent" button: every
-# terminal runs claude-shell.sh, which cds to the workspace and starts a bare
-# `claude` (Jupyter MCP + tool permissions are pre-wired at user scope); when
-# claude exits (/exit), the terminal falls through to a plain bash shell.
-# Non-interactive shells skip claude. See claude-shell.sh.
+# terminal runs agent-shell.sh, which starts the agent that install.sh --agent
+# names, and falls through to a plain bash shell when it exits.
 c.ServerApp.terminado_settings = {
-    "shell_command": ["/bin/bash", "/opt/config/claude-shell.sh"],
+    "shell_command": ["/bin/bash", "/opt/config/agent-shell.sh"],
 }

@@ -1,10 +1,14 @@
 """image-check.py: run at the end of the image build, inside the runtime, as the user it runs as. Fails the build unless
 every library that each program and each Python extension links resolves, the tools start, the packages import, the patch
-is in, and nothing is there that this image claims not to have. test/image.sh checks the running container."""
+is in, everything has its licence with it, and nothing is there that this image claims not to have: that an agent with
+commercial terms is among the last is what makes the image one that may be published. tests/image.sh checks the running
+container."""
 import glob
 import importlib
 import importlib.metadata
+import json
 import locale
+import mmap
 import os
 import re
 import shutil
@@ -14,15 +18,25 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 SITE = "/opt/venv/lib/python3.14/site-packages"
-TOOLS = ("awk bash bzip2 cat claude clear curl diff file find git grep gzip hostname jq less openssl patch ps python sed sh "
-         "ssh tar unzip uv uvx which xz").split()
+TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname jq less opencode openssl patch pi ps python "
+         "rg sed sh ssh tar unzip uv uvx which xz").split()
 # These do not know --version.
 OTHER_ARGS = {"awk": ["-W", "version"], "bzip2": ["--help"], "clear": ["-V"], "openssl": ["version"], "sh": ["-c", ":"],
               "ssh": ["-V"], "unzip": ["-v"], "which": ["sh"]}
-ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx pip pip3 sudo su".split()
-PACKAGES = ("claude_agent_sdk ipykernel jupyter_ai jupyter_ai_runner.harness jupyter_ai_tools jupyter_change_feed "
+ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx bun pip pip3 sudo su claude codex copilot".split()
+PACKAGES = ("ipykernel jupyter_ai jupyter_ai_acp_client jupyter_ai_runner.feed_client jupyter_ai_tools jupyter_change_feed "
             "jupyter_janitor jupyter_server_documents jupyter_server_mcp jupyterlab jupyterlab_git matplotlib.pyplot "
             "numpy plotly scipy.linalg").split()
+
+# Agents under commercial terms, by the names of their packages, by what a package says of its licence, and by what is in
+# their programs: a program can have another compiled into it, as OpenCode's own release has Anthropic's Agent SDK.
+COMMERCIAL_PACKAGES = re.compile(r"(claude-agent-sdk|claude-code|claude-agent-acp|cursor-agent|kiro-cli|github-copilot.*)$")
+COMMERCIAL_TERMS = re.compile(r"commercial terms of service|anthropic\.com/legal|License :: Other/Proprietary"
+                              r"|^License(-Expression)?: .*(proprietary|UNLICENSED|SEE LICEN[CS]E)", re.IGNORECASE | re.MULTILINE)
+COMMERCIAL_BYTES = {b"CLAUDE_AGENT_SDK_VERSION": "Anthropic's Agent SDK", b"Anthropic PBC. All rights reserved": "Anthropic's code",
+                    b"@github/copilot-linux": "GitHub Copilot CLI"}
+LICENSES = ("bun/LICENSE.md cpython/LICENSE.cpython.txt opencode/LICENSE opencode/THIRD-PARTY.txt pi/LICENSE pi/THIRD-PARTY.txt "
+            "pi-acp/THIRD-PARTY.txt uv/LICENSE-MIT").split()
 
 problems = []
 
@@ -42,9 +56,27 @@ def starts(tool):
     return [] if run.returncode == 0 else [f"{tool} does not start: {(run.stderr or run.stdout).strip()[:300]}"]
 
 
+def commercial_code(path):
+    if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return []
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return [f"{path} contains {what}" for mark, what in COMMERCIAL_BYTES.items() if data.find(mark) >= 0]
+
+
+def commercial_npm_package(path):
+    with open(path, encoding="utf-8") as f:
+        try:
+            package = json.load(f)
+        except ValueError:
+            return []
+    licence = str(package.get("license") or "") if isinstance(package, dict) else ""
+    return [f"{path}: licence {licence!r}"] if re.match(r"UNLICENSED|SEE LICEN[CS]E IN", licence) else []
+
+
 loader = glob.glob("/usr/lib/*-linux-gnu/ld-linux-*.so.*")[0]
 linked = [p for p in glob.glob("/usr/bin/*") + glob.glob("/usr/local/bin/*") + glob.glob("/usr/lib/git-core/*")
           if os.path.isfile(p) and is_elf(p)]
+linked += ["/opt/pi/pi"]
 linked += [p for p in glob.glob(f"{SITE}/**/*.so*", recursive=True) if os.path.isfile(p) and is_elf(p)]
 with ThreadPoolExecutor() as pool:
     for found in pool.map(unresolved, linked):
@@ -57,6 +89,23 @@ for name in PACKAGES:
         importlib.import_module(name)
     except Exception as e:  # noqa: BLE001  (whatever it is, the build has to stop and say so)
         problems.append(f"import {name}: {e!r}")
+
+for dist in importlib.metadata.distributions(path=[SITE]):
+    name = re.sub(r"[-_.]+", "-", dist.name).lower()
+    if COMMERCIAL_PACKAGES.match(name) or COMMERCIAL_TERMS.search(dist.read_text("METADATA") or ""):
+        problems.append(f"a package under commercial terms: {name} {dist.version}")
+image_files = [os.path.join(folder, name) for root in ("/opt", "/usr") for folder, _, names in os.walk(root) for name in names]
+with ThreadPoolExecutor() as pool:
+    for found in pool.map(commercial_code, image_files):
+        problems += found
+    for found in pool.map(commercial_npm_package, [p for p in image_files if p.endswith("/package.json")]):
+        problems += found
+
+# Every part goes with its licence. Debian's packages have it in a file of their own, or through a link to another's.
+problems += [f"no licence: /usr/share/licenses/{name}" for name in LICENSES
+             if not os.path.isfile(f"/usr/share/licenses/{name}") or os.path.getsize(f"/usr/share/licenses/{name}") == 0]
+problems += [f"no copyright file: {name}" for name in os.listdir("/var/lib/dpkg/status.d")
+             if not name.endswith(".md5sums") and not os.path.isfile(f"/usr/share/doc/{name}/copyright")]
 
 for name in ABSENT:
     if shutil.which(name):
@@ -97,4 +146,5 @@ except locale.Error as e:
 
 if problems:
     sys.exit("image check failed:\n" + "\n".join(problems))
-print(f"{len(linked)} programs and libraries resolve; {len(TOOLS)} tools start; {len(PACKAGES)} packages import")
+print(f"{len(linked)} programs and libraries resolve; {len(TOOLS)} tools start; {len(PACKAGES)} packages import; "
+      f"no commercial agent code in {len(image_files)} files")

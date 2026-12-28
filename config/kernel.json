@@ -1,6 +1,6 @@
 {
  "argv": [
-  "/home/jupyter/.venv/bin/python",
+  "/venv/bin/python",
   "-m",
   "ipykernel_launcher",
   "-f",
