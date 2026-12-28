@@ -6,7 +6,7 @@ What changed in each version, newest first. A version vX.Y.Z is a git tag of thi
 Every version gets its entry in the commit that it is tagged on: `release.sh` does not tag a new version without one,
 and the release's notes are made of it.
 
-## v0.1.0 (unreleased)
+## v0.1.0 (2026-12-28)
 
 The first release: JupyterLab, driven by a coding agent, in a rootless container under systemd.
 
