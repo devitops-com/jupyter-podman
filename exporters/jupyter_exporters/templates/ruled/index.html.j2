@@ -1,0 +1,20 @@
+{#- nbconvert's page, with tables as in the PDF: with lines, and with formulas in one piece. nbconvert has MathJax break a formula where its
+    place ends. In a table MathJax takes that for narrower than it is, so the tables come first, with a width of their own. -#}
+{%- extends 'lab/index.html.j2' -%}
+{%- block html_head_js_mathjax -%}
+<script type="text/x-mathjax-config">
+    MathJax.Hub.Config({ skipStartupTypeset: true });
+    MathJax.Hub.Queue(
+        function () { MathJax.OutputJax.CommonHTML.config.linebreaks.width = '30em'; },
+        function () { return MathJax.Hub.Typeset([].slice.call(document.querySelectorAll('table'))); },
+        function () { MathJax.OutputJax.CommonHTML.config.linebreaks.width = 'container'; }
+    );
+</script>
+{{ super() }}
+{%- endblock html_head_js_mathjax -%}
+{%- block html_head_css -%}
+{{ super() }}
+<style type="text/css">
+.jp-RenderedHTMLCommon th, .jp-RenderedHTMLCommon td { border: 1px solid var(--jp-border-color1); }
+</style>
+{%- endblock html_head_css -%}

@@ -2,8 +2,8 @@
 # (tests/image.sh, tests/unit.sh), scanned (Trivy), described (SPDX SBOM, Syft), pushed to
 # ghcr.io/<owner>/jupyter-ai-runner:vX.Y.Z, attested (SLSA build provenance and the SBOM; Sigstore-signed, in the
 # public-good Rekor transparency log for a public repository, stored beside the image), released on GitHub with all that
-# an installation runs (get.sh, install.tar.gz, image.txt: .github/scripts/release-assets.sh) and with the source of the
-# Debian packages in the image, and :latest moved last.
+# an installation runs (get.sh, install.tar.gz, image.txt: .github/scripts/release-assets.sh) and with the list of where
+# the source of the Debian packages in the image is, and :latest moved last.
 #
 # A release is made from the tag of its version and from nothing else: this file, the scripts it calls, what it builds and
 # what it attaches are all as vX.Y.Z has them, whatever main holds since. So the workflow is started on that tag:
@@ -133,7 +133,8 @@ jobs:
           {
             echo "debian_base=$(podman image inspect "$DEBIAN_IMAGE" --format '{{.Digest}}')"
             echo "distroless_base=$(podman image inspect "$DISTROLESS_IMAGE" --format '{{.Digest}}')"
-            for name in UV PYTHON OPENCODE PI; do echo "${name,,}=$(pin "${name}_VERSION")"; done
+            for name in UV PYTHON OPENCODE PI OPENWORK NODE TYPST PANDOC; do echo "${name,,}=$(pin "${name}_VERSION")"; done
+            echo "openworker=$(pin OPENWORKER_REVISION | cut -c1-7)"
             echo "jupyterlab=$(sed -n 's/^jupyterlab==\([^ ;]*\).*/\1/p' <(podman run --rm --network none --entrypoint /bin/cat "$IMAGE:latest" /opt/venv/constraints.txt))"
           } >> "$GITHUB_OUTPUT"
           podman save --format docker-archive -o "$SCRATCH/image.tar" "$IMAGE:latest"
@@ -159,9 +160,6 @@ jobs:
           size=$(stat -c %s sbom.spdx.json); echo "SBOM: $size bytes"
           # actions/attest takes an SBOM of at most 16 MB.
           [ "$size" -le 16000000 ] || { echo "::error::SBOM is $size bytes, over the 16 MB attestation limit"; exit 1; }
-
-      - name: The source of the image's Debian packages
-        run: .github/scripts/debian-sources.sh "$IMAGE:latest" "$SCRATCH/debian-sources.tar"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -269,6 +267,11 @@ jobs:
           DISTROLESS_BASE: ${{ steps.facts.outputs.distroless_base }}
           OPENCODE: ${{ steps.facts.outputs.opencode }}
           PI: ${{ steps.facts.outputs.pi }}
+          OPENWORK: ${{ steps.facts.outputs.openwork }}
+          OPENWORKER: ${{ steps.facts.outputs.openworker }}
+          NODE: ${{ steps.facts.outputs.node }}
+          TYPST: ${{ steps.facts.outputs.typst }}
+          PANDOC: ${{ steps.facts.outputs.pandoc }}
           JUPYTERLAB: ${{ steps.facts.outputs.jupyterlab }}
           PYTHON: ${{ steps.facts.outputs.python }}
           UV: ${{ steps.facts.outputs.uv }}
@@ -290,12 +293,14 @@ jobs:
           | | |
           | --- | --- |
           | Agents | OpenCode $OPENCODE (compiled here from its source, without the part that is not open source), Pi $PI |
+          | Web agents | OpenCode Web $OPENCODE, OpenWork $OPENWORK (on Node.js $NODE), OpenWorker (commit $OPENWORKER) |
+          | Exports | PDF with Typst $TYPST; Word, OpenDocument and others with pandoc $PANDOC |
           | JupyterLab | $JUPYTERLAB, on CPython $PYTHON; uv $UV |
           | Image | \`$IMAGE:$TAG\` = \`$IMAGE@$DIGEST\` (also in \`image.txt\`), for x86-64 |
           | Installer | \`get.sh\`, for this release alone; it fetches \`install.tar.gz\` (\`install.sh\` and the unit template) from here |
           | Attestations | SLSA build provenance of the image and of \`get.sh\`, \`install.tar.gz\` and \`image.txt\`; an SPDX SBOM of the image (\`sbom.spdx.json\`, also attached) |
           | Bases | runtime \`$DISTROLESS_IMAGE@$DISTROLESS_BASE\`; build stages and tools from \`$DEBIAN_IMAGE@$DEBIAN_BASE\` |
-          | Licences | this repository: MIT; the parts of the image: [each its own]($blob/SECURITY.md#licences). \`debian-sources.tar\` is the source of the Debian packages and of git in it |
+          | Licences | this repository: MIT; the parts of the image: [each its own]($blob/SECURITY.md#licences). \`sources.txt\` has links to the source of the Debian packages, git and pandoc in it |
 
           Built, tested and scanned by [this workflow run]($run_url).
 
@@ -305,15 +310,16 @@ jobs:
 
           Scanned with Trivy when released. The daily scan re-checks the newest release's image against each day's
           vulnerability data, with all findings, fixable or not, in the repository's Security tab (code scanning, tool
-          Trivy, category trivy-image); the SBOM lists every package.
+          Trivy, category trivy-image); the SBOM lists the packages.
 
           Verify the image by hand:
           \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG\`,
           and a downloaded \`get.sh\`:
           \`gh attestation verify get.sh --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG\`.
           EOF
+          podman run --rm --network none --entrypoint /bin/cat "$IMAGE:latest" /usr/share/licenses/sources.txt > sources.txt
           gh release create "$TAG" --verify-tag --latest="$LATEST" --title "$TAG" --notes-file notes.md \
-            sbom.spdx.json assets/get.sh assets/install.tar.gz assets/image.txt "$SCRATCH/debian-sources.tar"
+            sbom.spdx.json assets/get.sh assets/install.tar.gz assets/image.txt sources.txt
 
       - name: Move latest
         # A registry-side copy of the attested manifest (skopeo, preinstalled on the runner): the same bytes, so the

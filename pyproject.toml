@@ -11,27 +11,28 @@ dependencies = [
     "jupyterlab-notebook-awareness==0.2.0",
     "jupyterlab-git==0.55.0",
     "jupyter-app-launcher==0.3.3",
+    "jupyter-server-proxy==4.6.1",
     "numpy==2.5.5",
     "scipy==1.18.1",
     "matplotlib==3.11.2",
     "plotly==7.3.0",
+    "pypdf==7.4.2",
     # This repository's own packages.
     "jupyter-ai-runner",
     "jupyter-change-feed",
     "jupyter-janitor",
+    "jupyter-exporters",
 ]
 
 [tool.uv]
 package = false
 environments = ["sys_platform == 'linux'"]
-# jupyter-app-launcher wants it for icons that start a web server, which there are none of here. It would open every port of
-# the container to whoever is logged in, that of the MCP server among them.
-exclude-dependencies = ["jupyter-server-proxy"]
 
 [tool.uv.workspace]
-members = ["change_feed", "harness", "janitor"]
+members = ["change_feed", "harness", "janitor", "exporters"]
 
 [tool.uv.sources]
 jupyter-ai-runner = { workspace = true }
 jupyter-change-feed = { workspace = true }
 jupyter-janitor = { workspace = true }
+jupyter-exporters = { workspace = true }

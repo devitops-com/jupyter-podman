@@ -14,6 +14,7 @@ case $agent in
             read -r -p "Enter: ask the model server again. g: go on without it. " answer || break
             [ -z "$answer" ] || break
         done ;;
+    claude) /opt/agents.sh models > /dev/null 2>&1 ;;                     # the length of the model's context may be another
 esac
 
 started=$SECONDS

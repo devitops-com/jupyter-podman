@@ -6,6 +6,8 @@ machine, as a rootless Podman container under a systemd user service.
 
 - **Two open source agents are in the image**, set up and ready: [OpenCode](https://opencode.ai) and
   [Pi](https://pi.dev). Claude Code, Codex and GitHub Copilot CLI are [one command away](#other-agents).
+- **Three more with a web interface,** in a panel beside the notebook or on a page of their own:
+  [OpenCode Web, OpenWork and OpenWorker](#web-agents). They need no account.
 - **A model of your own or a provider's.** With a model server on your network, such as
   [Basalt](https://github.com/devitops-com/basalt-podman), nothing has to leave the house.
 - **You and the agent edit the same notebook.** JupyterLab merges both sides as they happen.
@@ -18,7 +20,7 @@ building, testing and releasing it.
 - Linux on x86-64 with systemd.
 - [Podman](https://podman.io) 5.3 or newer, set up for rootless containers (the distributions' packages do that).
   Tested on Debian 13; other distributions with that podman should do.
-- 4 GB of disk for the image and the agents' files; memory for what your notebooks do.
+- 5 GB of disk for the image and the agents' files; memory for what your notebooks do.
 - A model for the agent: a server with an OpenAI-compatible API, or an account with a provider.
 
 ## Install
@@ -52,6 +54,7 @@ curl -fsSL https://github.com/devitops-com/jupyter-podman/releases/latest/downlo
 - **In the chat panel:** *Launcher → Chat*, or the speech bubbles at the right edge. OpenCode answers, and you can choose
   Pi instead. A chat from the Launcher is made in the folder that the file browser shows, and its agent works there; one
   from the panel's own *New chat* button, in the work folder.
+- **In a web interface:** [OpenCode Web, OpenWork or OpenWorker](#web-agents), in the same section of the Launcher.
 - **From the host:** `podman exec -it -w /work jupyter-ai-runner opencode --standalone`
 
 > *Write a notebook that simulates a point charge between two plates, and draw its motion in 3D.*
@@ -62,7 +65,7 @@ on. Keep JupyterLab open in one browser tab only: a second one can interrupt wha
 
 ### The chat beside the notebook
 
-Terminals and the chat panel open in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook
+Terminals, web agents and the chat panel open in JupyterLab's right sidebar, not as a tab over the notebook, so you see the notebook
 while you write to the agent. What is in front, and where you type, is yours alone: the agent opens and runs notebooks in the background,
 and a notebook comes to the front when you click its tab.
 
@@ -76,14 +79,31 @@ and a notebook comes to the front when you click its tab.
   to the side panel* there puts it beside the notebook.
 - **Terminals as tabs again:** *Settings → Settings Editor → JSON Settings Editor → JupyterLab Shell*. Put
   `{"layout": {"multiple": {"Terminal": {"area": "main"}}}}` under *User Preferences*, save it with Ctrl+S and reload the
-  page. It holds for the terminals you open from then on.
+  page. It holds for the terminals you open from then on. For the web agents the word is `"Web Agent"` in the place of
+  `"Terminal"`.
+
+### Web agents
+
+| | For what | Address |
+|---|---|---|
+| **[OpenCode](https://opencode.ai) Web** | Code and notebooks: the same OpenCode as in the terminal, with the same sessions, in a web interface with files, changes and a terminal | `/opencode/?directory=/work` |
+| **[OpenWork](https://github.com/different-ai/openwork)** | Work of all kinds, documents and spreadsheets too. It runs on this OpenCode as well. It asks next to nothing before it acts, and wants a model with a context of 64,000 tokens or more | `/openwork/` |
+| **[OpenWorker](https://github.com/andrewyng/openworker)** | Work of all kinds; it asks before it writes a file or runs a command. A beta, as its makers say | `/openworker/` |
+
+A click on the icon starts the agent, which takes a few seconds, and shows it beside the notebook. It runs on until the
+service stops, also when you close its panel, and its sessions are kept. All three have the notebook tools and
+[the model server](#the-model) that the other agents have, and show it pictures where the server says that its model reads
+them. OpenWorker keeps the instructions that a session began with: after an update of the image, start a new session. The buttons for signing in are for the makers' own services: leave them alone.
+
+**On a page of its own,** to put it beside JupyterLab's window or on another screen: the address after that of JupyterLab,
+such as `http://localhost:8888/openwork/`.
 
 ### The model
 
 | | |
 |---|---|
 | **Basalt on this machine** | is found by itself, if it was installed with [basalt-podman](https://github.com/devitops-com/basalt-podman) |
-| **Another server of yours** | `--model-server http://192.0.2.1:8080`, and `--model-key-file FILE` if it wants a key. It needs an OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`): vLLM, llama.cpp and Ollama have one. The agents ask it which model it serves. How long its context is, Basalt and vLLM say as well; for one that does not, set it in the agent's own configuration. Codex needs `/v1/responses` as well |
+| **Another server of yours** | `--model-server http://192.0.2.1:8080`, and `--model-key-file FILE` if it wants a key. It needs an OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`): vLLM, llama.cpp and Ollama have one. The agents ask it which model it serves. How long its context is, Basalt and vLLM say as well; for one that does not, set it in the agent's own configuration. Whether it reads pictures, they take from `architecture.input_modalities` there, as Basalt has it; for a server without that, put `{"providers": {"local": {"models": {"<name>": {"capabilities": {"tools": true, "input": ["text", "image"], "output": ["text"]}}}}}}` into `~/.config/opencode/opencode.json`, which counts for the web agents too. Codex needs `/v1/responses` as well |
 | **A provider** | log in within the agent: `opencode auth login`, or `/login` in Pi. The login is kept. OpenCode lists "Claude Agent" there, which this build of it does not have: for a Claude subscription, `install-agent claude` |
 
 ### Other agents
@@ -113,7 +133,8 @@ unless you choose, give `--agent pi` or `--agent copilot` to the [installer](#op
 run in terminals only.
 
 Claude Code can take its settings from a folder on the host: `--claude-config DIR` (default `~/.claude-basalt`, if it is
-there). Its `settings.json` is copied into the container at every start, with the model server and token in it.
+there). Its `settings.json` is copied into the container at every start, with the model server and token in it. Where that is the
+model server of the other agents, the length of the model's context (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`) is what the server says.
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` in that file switches Claude Code's updates by itself off; `claude update`
 works all the same.
 
@@ -132,7 +153,7 @@ mounted. Everything the container writes belongs to you.
 
 ## Python packages
 
-Notebooks run on CPython 3.14 with numpy, scipy, matplotlib and plotly. More of them:
+Notebooks run on CPython 3.14 with numpy, scipy, matplotlib, plotly and pypdf. More of them:
 
 ```bash
 !uv pip install pandas        # in a notebook; without the ! in a terminal
@@ -140,6 +161,34 @@ Notebooks run on CPython 3.14 with numpy, scipy, matplotlib and plotly. More of 
 
 What is added this way is gone after a restart of the container, and has to come as a wheel: there is no compiler.
 Packages that are in the image keep the image's version (`env -u UV_CONSTRAINT uv pip install …` overrules that).
+
+The agents are told to download no tools: to work with what is in the image, and to ask you where something is missing.
+That is an instruction ([config/AGENTS.md](config/AGENTS.md)), not a lock: they have the internet.
+
+## A notebook as a PDF or Word file
+
+*File → Save and Export Notebook As*, or in a terminal:
+
+```bash
+jupyter nbconvert --to pdf notebook.ipynb      # or docx (Word), odt (OpenDocument), latex, html, markdown
+```
+
+In a PDF, Word or OpenDocument file are formulas, plots, tables and code, on A4, and nothing has to be installed. In Word and
+LibreOffice the formulas can be edited. You can also ask an agent for it, or for any other document: they have the commands,
+and are told to look at the result.
+
+- **Plotly figures are missing,** and a line says so in their place: they are no pictures. The agents draw with
+  matplotlib.
+- **Plots as SVG** may not show in Word. matplotlib makes PNG, unless you change that.
+- **Tables of pandas** are tables in Word and OpenDocument, and columns of text in a PDF. What only a browser can show, such as
+  a map or a slider, is a line with its name, or missing.
+- **A formula with a command that the program does not know,** [Typst](https://typst.app) for the PDF and
+  [pandoc](https://pandoc.org) for the others, is shown as you wrote it.
+- **Pictures in the text** come from files in the work folder. One from the web, or one that is broken, becomes a link.
+- **Chinese, Japanese and Korean characters, and emoji,** have no font in the image, and are missing in a PDF.
+- **LaTeX, HTML and Markdown** are nbconvert's own exports. LaTeX leaves out tables made of HTML, `<img>` pictures, and formulas
+  with a space inside their dollar signs. An HTML page takes from the web what draws its formulas. It also runs the scripts that
+  are in the notebook as soon as you open it: of a notebook that you do not trust, make a PDF, Word or OpenDocument file.
 
 ## Options and updates
 

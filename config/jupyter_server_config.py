@@ -3,13 +3,18 @@
 Loaded via JUPYTER_CONFIG_DIR=/opt/config. Enables the server extensions this
 workflow needs and points the server at the mounted workspace.
 """
+import base64
 import hashlib
 import hmac
 import itertools
 import os
+import secrets
 import shutil
 
+import simpervisor.atexitasync
+import tornado.web
 from jupyter_ai import DEFAULT_JUPYTER_SERVER_MCP_TOOLS
+from jupyter_server_proxy.handlers import ProxyHandler
 from jupyter_server_terminals.terminalmanager import TerminalManager
 
 c = get_config()  # noqa: F821  (provided by Jupyter)
@@ -46,6 +51,7 @@ c.ServerApp.root_dir = os.environ.get("WORK_DIR", "/work")
 # jupyter_janitor: room-management REST levers (list/free YRoom lifecycle —
 #   the restart-free recovery lever for wedged room state).
 # jupyter_app_launcher: the agents' icons in the Launcher.
+# jupyter_server_proxy: the web agents (below).
 #
 c.ServerApp.jpserver_extensions = {
     "jupyter_server_documents": True,
@@ -54,6 +60,7 @@ c.ServerApp.jpserver_extensions = {
     "jupyter_change_feed": True,
     "jupyter_janitor": True,
     "jupyter_app_launcher": True,
+    "jupyter_server_proxy": True,
 }
 
 # --- the agent's tools --------------------------------------------------------
@@ -114,6 +121,67 @@ c.YRoomManager.auto_free_interval = 10**9
 # (labconfig/default_setting_overrides.json, patches/launcher.py) and not as one
 # more tab over the notebook. custom/custom.css makes that sidebar wide enough.
 c.LabApp.custom_css = True
+
+# --- the web agents -------------------------------------------------------------
+# OpenCode Web, OpenWork and OpenWorker are web servers of their own in this
+# container. Each has an icon in the Launcher, whose first click starts it
+# (web-agents/), and is shown in the right sidebar (labconfig, patches/launcher.py)
+# or, by its address, as a page of its own: /opencode/, /openwork/, /openworker/.
+# jupyter-server-proxy asks for JupyterLab's login first. OpenCode and OpenWorker
+# want a password of their own as well, a new one at every start: the proxy gives
+# it to OpenCode, and OpenWorker's page has it. OpenWork makes itself one.
+_password = secrets.token_urlsafe(32)
+
+
+def _web_agent(name, title, logo, page="", headers=None):
+    return {
+        "command": ["/bin/bash", f"/opt/config/web-agents/{name}.sh", "{port}"],
+        "environment": {"WEB_AGENT_PASSWORD": _password},
+        "timeout": 60,
+        "new_browser_tab": False,
+        # Compressed, an answer that comes piece by piece does not get through.
+        "request_headers_override": {"Accept-Encoding": "identity", **(headers or {})},
+        # No page of another address may show it in a frame, as JupyterLab says of itself.
+        "rewrite_response": lambda response: response.headers.add("Content-Security-Policy", "frame-ancestors 'self'"),
+        "launcher_entry": {"title": title, "category": "Console", "icon_path": logo, "path_info": f"{name}/{page}"},
+    }
+
+
+_basic = base64.b64encode(f"opencode:{_password}".encode()).decode()
+c.ServerProxy.servers = {
+    "opencode": _web_agent(
+        "opencode", "OpenCode Web", "/opt/venv/lib/python3.14/site-packages/jupyter_ai_acp_client/static/opencode.svg",
+        page="?directory=" + c.ServerApp.root_dir, headers={"Authorization": f"Basic {_basic}"}),
+    "openwork": _web_agent("openwork", "OpenWork", "/opt/openwork/node_modules/openwork-server/web/openwork-mark.svg"),
+    # It takes a WebSocket from a page of this machine alone. The proxy has looked at the real origin before.
+    "openworker": _web_agent("openworker", "OpenWorker", "/opt/openworker/logo.png", headers={"Origin": "http://localhost"}),
+    # The proxy would open every port of the container at /proxy/PORT/, that of the MCP server among them, which asks
+    # for nothing. No option turns that off, but an entry of this name comes first: it leads nowhere.
+    "proxy": {"unix_socket": "/nonexistent", "raw_socket_proxy": True, "launcher_entry": {"enabled": False}},
+}
+# The proxy does not look for the token against forged requests (XSRF). In its place: a page of another site does not get
+# the login sent along, but for a link that leads here (SameSite); and one of another address, which can be the same site
+# on another port, may not send anything. The first time tornado asks, the login is not known yet.
+c.IdentityProvider.cookie_options = {"SameSite": "Lax"}
+
+
+def _own_pages_only(handler):
+    if hasattr(handler, "_jupyter_current_user") and not handler.check_origin():
+        raise tornado.web.HTTPError(403)
+
+
+ProxyHandler.check_xsrf_cookie = _own_pages_only
+# With the first web agent, simpervisor would put its own handler for the stop in the place of Jupyter's: the server
+# would end at once, and what is in the open notebooks would be lost. It believes now that it has done so already.
+# entrypoint.sh stops the web agents.
+simpervisor.atexitasync.signal_handler_set = True
+
+# --- the exports of a notebook ---------------------------------------------------
+# In JupyterLab's menu are PDF, Word, OpenDocument, LaTeX, HTML and Markdown. These
+# are left to `jupyter nbconvert`, which does not read this.
+load_subconfig("jupyter_nbconvert_config.py")  # noqa: F821  (provided by Jupyter)
+for _exporter in ("ASCIIDocExporter", "RSTExporter", "ScriptExporter", "SlidesExporter"):
+    c[_exporter].enabled = False
 
 # --- the agents, in the chat panel ---------------------------------------------
 # The chat panel offers every agent it finds a program for: OpenCode and Pi, and

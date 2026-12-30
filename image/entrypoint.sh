@@ -28,6 +28,9 @@ stop() {
         kill -TERM "$JUPYTER_PID" 2>/dev/null || true
         wait "$JUPYTER_PID" || true
     fi
+    # What is left are the web agents and what they run. They get five seconds to close their databases.
+    kill -TERM -1 2>/dev/null || true
+    for _ in $(seq 25); do kill -0 -1 2>/dev/null || break; sleep 0.2; done
     echo "[entrypoint] stopped"
     exit 0
 }

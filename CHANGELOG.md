@@ -6,6 +6,26 @@ What changed in each version, newest first. A version vX.Y.Z is a git tag of thi
 Every version gets its entry in the commit that it is tagged on: `release.sh` does not tag a new version without one,
 and the release's notes are made of it.
 
+## v0.2.0 (2026-12-30)
+
+- Three open source agents with a web interface: OpenCode Web, OpenWork and OpenWorker. Each has an icon in the Launcher
+  and opens beside the notebook, or on a page of its own. They use your model server, have the notebook tools, and need no
+  account.
+- A notebook becomes a PDF, a Word or an OpenDocument file, from JupyterLab's menu and with `jupyter nbconvert --to pdf`,
+  `docx` or `odt`, without LaTeX. pandoc is in the image for it. The menu has these, LaTeX, HTML and Markdown: the exports that
+  need a browser are gone, and AsciiDoc, reStructuredText, slides and scripts are left to `jupyter nbconvert`.
+- Tables have lines in all of them, and in HTML their formulas are in one piece. The export to HTML no longer asks whether to
+  sanitize the page, which showed `<p>` and `<h2>` as text.
+- The agents are told to draw with matplotlib, whose plots are in the PDF as well, and to look at a PDF before they hand
+  it over. `pypdf` is in the image for that.
+- The agents are told to download no tools, and to ask you where something is missing.
+- Agents know which of your server's models read pictures, and Claude Code takes the length of the model's context from the
+  server too, where its settings name that server.
+- A browser does not send JupyterLab's login along with requests of other sites.
+- The image is about 0.7 GB larger.
+- A release has a list of links to the sources of the Debian packages, git and pandoc in the image, `sources.txt`, in place of the
+  sources themselves.
+
 ## v0.1.2 (2026-12-29)
 
 - Every agent that is installed has its own icon in the Launcher, under *Console*, with its name and logo. Each click

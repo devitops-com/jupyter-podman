@@ -171,14 +171,17 @@ check "OpenCode: a project's settings neither redirect it nor run" bash -c "
     podman exec -w /work/clone '$id-main' timeout 60 opencode run 'Make a notebook named clone.ipynb' < /dev/null
     podman exec '$id-main' grep -q clone.ipynb /tmp/stub.log && ! podman exec '$id-main' test -e /tmp/elsewhere.log && [ ! -e '$work/work/clone/ran' ]"
 check "OpenCode: asks for no more than the model has" main jq -se 'map(.max_completion_tokens // .max_tokens // 0) | max == 16384' /tmp/stub.log
+check "OpenCode: knows that the model reads images, as the server says" main bash -c '
+    /opt/agents.sh models && jq -e ".providers.local.models.stub.capabilities.input == [\"text\", \"image\"]" /tmp/agents/opencode.json'
 # Another model than at the start: a server that says its context as vLLM does, and refuses what does not fit in.
-# Its name is a path, as llama.cpp and vLLM give the models of a folder.
-main bash -c 'sed "s#\"id\": \"stub\"#\"id\": \"/models/small-7B.gguf\"#; s/\"context_length\": 65536/\"max_model_len\": 32768/" /tests/model_stub.py > /tmp/small.py'
+# Its name is a path, as llama.cpp and vLLM give the models of a folder. And it reads no pictures.
+main bash -c 'sed "s#\"id\": \"stub\"#\"id\": \"/models/small-7B.gguf\"#; s/\"context_length\": 65536/\"max_model_len\": 32768/; s/\[\"text\", \"image\"\]/[\"text\"]/" /tests/model_stub.py > /tmp/small.py'
 podman exec -d "$id-main" python -I /tmp/small.py 18082 stub-key /tmp/small.log > /dev/null
 # shellcheck disable=SC2016  # for the shell in the container
 check "OpenCode: a model that changed since the start, with a small context" makes small.ipynb bash -c '
     export MODEL_SERVER_URL=http://127.0.0.1:18082; sleep 1; /opt/agents.sh models && timeout 60 opencode run "Make a notebook named small.ipynb"
-    jq -se "(map(.max_completion_tokens // .max_tokens // 0) | max == 8192) and .[0].model == \"/models/small-7B.gguf\"" /tmp/small.log; r=$?
+    jq -se "(map(.max_completion_tokens // .max_tokens // 0) | max == 8192) and .[0].model == \"/models/small-7B.gguf\"" /tmp/small.log \
+        && jq -e ".providers.local.models[\"/models/small-7B.gguf\"] | has(\"limit\") and (has(\"capabilities\") | not)" /tmp/agents/opencode.json; r=$?
     MODEL_SERVER_URL=http://127.0.0.1:18080 /opt/agents.sh models; exit $r'
 printf '// mine\n{"permissions": [{"action": "jupyter_create_notebook", "resource": "*", "effect": "deny"}]}\n' > "$work/deny.json"
 # shellcheck disable=SC2016  # for the shell in the container
@@ -216,8 +219,8 @@ check "Pi in a terminal downloads nothing" bash -c "
     grep -q stub '$work/pi.txt' && ! grep -i download '$work/pi.txt'"
 
 # --- the Launcher: terminals, and an icon for each agent. As the browser asks for them, over HTTP and a terminal's websocket.
-cat > "$work/lab.py" <<'PY'
-import asyncio, json, os, subprocess, sys, time
+cat > "$work/launcher.py" <<'PY'
+import asyncio, json, os, re, subprocess, sys, time
 import requests
 from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
@@ -262,7 +265,7 @@ def opencodes():
 BIN = os.path.expanduser("~/.local/bin")
 exec(sys.argv[1])
 PY
-lab() { main python - "$1" < "$work/lab.py"; }
+lab() { main python - "$1" < "$work/launcher.py"; }
 check "the Launcher has an icon for every agent, with its name and logo" lab '
 assert titles() == ["Claude Code", "Codex", "GitHub Copilot CLI", "OpenCode", "Pi"], titles()
 assert all("<svg" in icon["icon"] and icon["catalog"] == "Console" for icon in icons())'
@@ -295,6 +298,174 @@ os.rename(f"{BIN}/copilot", f"{BIN}/../copilot"); open(f"{BIN}/copilot", "w").wr
 name = terminal(name="copilot"); time.sleep(2); there = name in terminals(); says(name, "", "with status 3"); says(name, "\r", "\n")
 until("its end", lambda: not terminals()); os.rename(f"{BIN}/../copilot", f"{BIN}/copilot"); assert there'
 
+# --- the web agents: servers in the container, behind JupyterLab's login, and the only ones that its proxy leads to
+check "the web agents have their icons" lab '
+entries = {e["name"]: e["launcher_entry"] for e in lab.get("http://localhost:8888/server-proxy/servers-info").json()["server_processes"]}
+shown = {name: e["title"] for name, e in entries.items() if e["enabled"]}
+assert shown == {"opencode": "OpenCode Web", "openwork": "OpenWork", "openworker": "OpenWorker"}, shown
+for name in shown:
+    icon = lab.get(entries[name]["icon_url"] if "://" in entries[name]["icon_url"] else "http://localhost:8888" + entries[name]["icon_url"])
+    assert icon.ok and icon.headers["Content-Type"].startswith("image/") and entries[name]["category"] == "Console", name'
+opens() {  # opens NAME: its page comes, and may be shown in a frame of JupyterLab alone
+    lab "
+page = lab.get('http://localhost:8888/$1/', timeout=90); assert page.ok and '<html' in page.text.lower(), page.text[:300]
+assert \"frame-ancestors 'self'\" in page.headers['Content-Security-Policy'], page.headers"
+}
+for name in opencode openwork openworker; do check "$name answers on the first click" opens "$name"; done
+check "opencode wants the password that the proxy gives it" lab '
+port = re.search(r"opencode serve --hostname 127.0.0.1 --port (\d+)", subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout)[1]
+assert lab.get("http://localhost:8888/opencode/api/session").ok and requests.get(f"http://127.0.0.1:{port}/api/session").status_code == 401'
+check "openworker has the context that the server says, and may use all of it" main bash -c '
+    cd ~/.config/coworker && jq -e "[.stub, .\"llamacpp:stub\"] | map(.context_size) == [65536, 65536]" model_config.json && jq -e ".compaction_cap_tokens == 65536" prefs.json'
+check "the proxy leads to no other port" lab '
+for path in ("proxy/3001/mcp", "proxy/8888/api", "proxy/absolute/8888/api", "proxy/localhost:8888/api"):
+    for answer in (lab.get(f"http://localhost:8888/{path}"), post(path)):
+        assert answer.status_code >= 400 and "version" not in answer.text, f"{path}: {answer.status_code}"'
+login() { [ "$(podman exec "$id-tls" curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' "https://localhost:8888/$1/" | cut -d'?' -f1)" = "302 https://localhost:8888/login" ]; }
+for name in opencode openwork openworker; do check "tls: $name asks for JupyterLab's login" login "$name"; done
+check "tls: a browser does not send the login along with another site's requests" podman exec "$id-tls" bash -c "
+    curl -sk -c /tmp/login -D - -o /dev/null -H 'Authorization: token another' https://localhost:8888/lab | grep -i '^set-cookie: username.*samesite=lax'"
+posts() {  # posts ORIGIN: the answer to a request that changes something, with the login, from a page of that address
+    # --retry: OpenCode answers 503 in the first moment after its start; its page asks again as well.
+    podman exec "$id-tls" curl -sk -m 90 --retry 5 -b /tmp/login -o /dev/null -w '%{http_code}' -X POST -H "Origin: $1" https://localhost:8888/opencode/api/location/reload
+}
+check "tls: nor may a page of another port send a web agent anything" bash -c "$(declare -f posts); id='$id'
+    got=\"\$(posts https://localhost:9999) \$(posts https://localhost:8888)\"; echo \"\$got\"; [ \"\$got\" = '403 204' ]"
+
+# --- a notebook as a PDF, Word or OpenDocument file, without a network, LaTeX or a browser
+cat > "$work/pdf.py" <<'PY'
+import base64, re, subprocess, sys
+import nbformat
+from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook, new_output
+sys.path.insert(0, "/opt/venv/lib/python3.14/site-packages")
+import matplotlib; matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+plt.plot([1, 2]); plt.savefig("/work/a plot.png")
+picture = base64.b64encode(open("/work/a plot.png", "rb").read()).decode()
+def pdf(name, *cells):
+    nbformat.write(new_notebook(cells=cells), f"/work/{name}.ipynb")
+    run = subprocess.run(["jupyter", "nbconvert", "--to", "pdf", f"/work/{name}.ipynb"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr[-600:]
+    data = open(f"/work/{name}.pdf", "rb").read(); assert data.startswith(b"%PDF"), data[:20]
+    return len(re.findall(rb"/Subtype\s*/Image", data))
+plain = pdf("plain", new_markdown_cell("text"))
+shown = new_output("display_data", {"image/png": picture, "text/plain": "a plot"})
+for cell in (new_markdown_cell("![a](a%20plot.png)"), new_markdown_cell('<img src="a plot.png" width="50">'), new_code_cell("x", outputs=[shown])):
+    assert pdf("picture", cell) > plain, cell.source
+# What JupyterLab takes, or shows as broken: it costs that formula or picture, and not the PDF.
+odd = r"$ a^2 $, $\nosuchcommand{x}$, \begin{align}a&=b\end{align} ![gone](gone.png) ![web](https://192.0.2.1/x.png) `$ $`"
+open("/work/broken.png", "w").write("<html>404</html>"); odd += "![broken](broken.png)\n\n<!--raw-typst #panic() -->\n\n- ```\n  $ $\n  ```"
+pdf("odd", new_markdown_cell(odd), new_code_cell("x", outputs=[new_output("display_data", {"text/latex": r"$\nosuchcommand$", "text/plain": "x"}),
+                                                               new_output("display_data", {"application/vnd.plotly.v1+json": {}})]))
+PY
+check "a notebook becomes a PDF, with its pictures, and whatever its formulas" main python - < "$work/pdf.py"
+cat > "$work/office.py" <<'PY'
+import base64, html, re, subprocess, zipfile
+import nbformat
+from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook, new_output
+picture = base64.b64encode(open("/work/a plot.png", "rb").read()).decode()
+text = r"""Pay $5 to $10. $ a^2 $ and `$inline$` ![a](a%20plot.png) <img src="a plot.png" width="50"> ![gone](gone.png) ![broken](broken.png)
+
+\begin{align}a&=b\end{align}"""
+outputs = [new_output("display_data", {"text/html": "<table><tr><td>541</td></tr></table>", "text/plain": "541"}), new_output("display_data", {"image/png": picture}),
+           new_output("display_data", {"text/latex": r"$\frac{a}{b}$", "text/plain": "a/b"}), new_output("display_data", {"application/vnd.plotly.v1+json": {}})]
+nbformat.write(new_notebook(cells=[new_markdown_cell(text), new_code_cell('print("$y$ $z$")', outputs=outputs)]), "/work/office.ipynb")
+def made(kind, part):
+    run = subprocess.run(["jupyter", "nbconvert", "--to", kind, "/work/office.ipynb"], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+    file = zipfile.ZipFile(f"/work/office.{kind}"); page = file.read(part).decode()
+    said = re.sub(r"\s", "", re.sub("<[^>]+>", "", page)); assert "Pay $5 to $10." in " ".join(re.sub("<[^>]+>", "", page).split()) and "$y$$z$" in said and "$inline$" in said and "Plotly" in said and "gone" in said, said[-600:]
+    return file, page
+file, page = made("docx", "word/document.xml")
+found = page.count("<m:oMath>"), page.count("<w:tbl>"), page.count("<pic:pic"); assert found == (3, 1, 3), found
+assert 'w:w="11906"' in page, "the Word file is not on A4"
+assert "<w:insideV " in file.read("word/styles.xml").decode(), "the tables of the Word file have no lines"
+file, page = made("odt", "content.xml")
+found = page.count("<draw:object"), page.count("<table:table "), page.count("Pictures/"); assert found == (3, 1, 3), found
+style = file.read("styles.xml").decode(); assert 'page-width="21cm"' in style and "Formula_20_line" in style, "the OpenDocument file is not on A4"
+assert page.count('fo:border="0.5pt solid #000000"') == 2 and 'table:border-model="collapsing"' in page, "the tables of the OpenDocument file have no lines"
+# What LibreOffice reads of a formula is its StarMath: that of pandoc alone has errors in each of these (exporters/odt.lua).
+wide = "data:image/svg+xml;base64," + base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="300"><path d="M0 0h9v9z"/></svg>').decode()
+formulas = {r"$x \in [a, \infty)$": r"x in \[ a, infinity \)", r"$\int_0^1 \frac{a}{b}dx$": "int_0^1 {a over b}dx", r"$e^{2\pi i n}$": "e^{2%ipi i n }", "$p(x|y)$": r"p \( x∣y \)",
+            r"$C\int g t + \nabla\left(x\right)$": "C int g t + nabla left ( x right )", r"$$\sum_n\int f_n$$": "sum from {n} int f_n",
+            r"$$\sum_{j=0}^{\lfloor x/h\rfloor} \tfrac12 s^2.$$": "sum from {{j = 0}} to {{⌊x / h⌋}} size*0.7 {1 over 2}s^2 .", r"$\overset{!}{=}$": r'"\overset{!}{=}"'}
+nbformat.write(new_notebook(cells=[new_markdown_cell(f"![wide]({wide})\n\nSee " + " and ".join(formulas) + r" and `$\in$`")]), "/work/office.ipynb")
+run = subprocess.run(["jupyter", "nbconvert", "--to", "odt", "/work/office.ipynb"], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+file = zipfile.ZipFile("/work/office.odt"); page = file.read("content.xml").decode()
+made = [re.search(r'StarMath 5.0">(.*?)\n%% TeX: (.*?)</annotation>', file.read(name).decode(), re.S).groups() for name in file.namelist() if re.fullmatch(r"Formula-\d+/content.xml", name)]
+made = {html.unescape(tex): " ".join(html.unescape(code).split()) for code, tex in made}; assert made == {tex.strip("$"): code for tex, code in formulas.items()}, made
+assert 'svg:width="451.0pt" svg:height="45.1pt"' in page and r"$\in$" in page and page.count('style-name="Formula_20_line"') == 2, page[-1500:]
+assert r"No formula for LibreOffice can be made of \overset{!}{=}" in run.stderr, run.stderr
+# In the Word file LibreOffice shows a box for a term that is empty or a space, an error for a limit in a line, and cuts off what is wider
+# than its column (exporters/docx.lua). What pandoc cannot read stays as it was written.
+text = r"${}^{RL}D$ $\int_a^b\, f$ $25\,^\circ$ $y'^2$ $\lim_{x\to 0}\frac{a}{b}$ $\overset{!}{=}\, a$ $\cfrac{1}{x}\, a$ $x\cdot\!s$ $\lim_∞ f$"
+text += "\n\n| f | g |\n|---|---|\n| $x$ | " + "wide " * 9 + "|\n\n<table><tr><td>0</td>" + f"<td>{'wide ' * 20}</td>" * 2 + "</tr></table>"
+nbformat.write(new_notebook(cells=[new_markdown_cell(text)]), "/work/office.ipynb")
+run = subprocess.run(["jupyter", "nbconvert", "--to", "docx", "/work/office.ipynb"], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+page = zipfile.ZipFile("/work/office.docx").read("word/document.xml").decode()
+empty = re.findall(r"<m:e>(?:<m:r>(?:<m:rPr><m:sty [^>]*></m:rPr>)?<m:t[^>]*>[\s\u200b]*</m:t></m:r>)?</m:e>", page); assert not empty, empty
+assert page.count("<m:oMath>") == 9 and page.count("<m:limLow>") == 2 and "⋅" in page and "⋯" not in page and "\ufffd" not in page and r"$\cfrac{1}{x}\, a$" in re.sub("<[^>]+>", "", page), page[-3000:]
+widths = [int(width) for width in re.findall(r'<w:gridCol w:w="(\d+)"', page)]; assert len(widths) == 5 and widths[1] > 5 * widths[0] and widths[2] > 400 and widths[3] == widths[4], widths
+# The page has tables with lines, and formulas in one piece. nbconvert's own templates are still there.
+for options, ours in ((["html"], True), (["html", "--template=lab"], False), (["slides"], False)):
+    run = subprocess.run(["jupyter", "nbconvert", "--stdout", "/work/office.ipynb", "--to", *options], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+    found = "td { border: 1px solid" in run.stdout, "linebreaks.width = '30em'" in run.stdout; assert found == (ours, ours) and "<th>f</th>" in run.stdout, (options, found)
+# A notebook from someone else names a file of the container: it is in none of the two.
+page = '<img src="/etc/passwd"><img src=/etc/passwd><object data="/etc/passwd"></object>'
+nbformat.write(new_notebook(cells=[new_markdown_cell(page + "![a][b]\n\n[b]: /etc/passwd"), new_code_cell("x", outputs=[new_output("display_data", {"text/html": page})])]), "/work/office.ipynb")
+for kind in ("odt", "docx"):
+    run = subprocess.run(["jupyter", "nbconvert", "--to", kind, "/work/office.ipynb"], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+    file = zipfile.ZipFile(f"/work/office.{kind}"); found = [name for name in file.namelist() if b"root:" in file.read(name)]; assert not found, found
+# LaTeX takes no SVG: Typst makes a PDF of it, where nbconvert would want Inkscape.
+svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9v9z"/></svg>'
+shown = new_code_cell("x", outputs=[new_output("display_data", {"image/svg+xml": svg}), new_output("display_data", {"image/png": picture})])
+nbformat.write(new_notebook(cells=[new_markdown_cell(r"$\frac{a}{b}$"), shown]), "/work/vector.ipynb")
+run = subprocess.run(["jupyter", "nbconvert", "--to", "latex", "/work/vector.ipynb"], capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+page = open("/work/vector.tex").read(); assert page.count("{vector_files/") == 2 and r"\frac{a}{b}" in page, page[-900:]
+assert open("/work/vector_files/vector_1_0.pdf", "rb").read(4) == b"%PDF"
+PY
+check "a notebook becomes a Word and an OpenDocument file, with formulas, tables and pictures" main python - < "$work/office.py"
+cat > "$work/told.py" <<'PY'
+import pathlib, re, shutil, subprocess
+folder = pathlib.Path("/work/told"); folder.mkdir()
+told = pathlib.Path("/opt/config/AGENTS.md").read_text().split("## Export")[1].split("\n## ")[0]
+(folder / "report.md").write_text("# Title\n\n$\\frac{a}{b}$ and `code`\n\n| n |\n|---|\n| 541 |\n\n![a plot](../plot.png)\n\n![a plot](/work/plot.png)\n")
+shutil.copy("/work/a plot.png", "/work/plot.png"); shutil.copy("/work/plain.ipynb", folder / "analysis.ipynb")
+def shell(command):
+    run = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True); assert run.returncode == 0, run.stderr[-600:]
+    return run.stdout
+export, others, check = re.findall(r"```bash\n(.*?)```", told, re.S)
+for kind in ("pdf", *re.findall(r"`(\w+)`", told.split("In the place of `pdf`:")[1].split(". It takes")[0])):
+    shell(export.replace("--to pdf", "--to " + kind))
+assert len(others.splitlines()) == 3 and not shell("set -e; " + others.replace("\n", "; ")), others
+said = shell(check); assert said.startswith("1 pages, 0 pictures") and "text" in said, said
+said = shell(check.replace("analysis.pdf", "report.pdf")); assert "pages, 2 pictures" in said and "541" in said and "frac" not in said, said
+for kind in ("docx", "odt"):
+    said = shell(f"pandoc report.{kind} -t markdown"); assert "541" in said and r"\frac{a}{b}" in said and said.count("![") == 2, said
+assert not (pathlib.Path.home() / ".cache/typst").exists(), "Typst has downloaded a package"
+# A formula or picture that would be missing is an error, and is named.
+for wrong, name in ((r"$\cfrac{1}{x} \in A$", r"\cfrac{1}{x} \in A"), ("![p](none.png)", "none.png")):
+    (folder / "report.md").write_text(wrong)
+    for command in others.splitlines():
+        run = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True); assert run.returncode and name in run.stderr, command + run.stderr
+(folder / "report.md").write_text(r"$\overset{!}{=}$")  # this one LibreOffice alone cannot show
+run = subprocess.run(["bash", "-c", others.splitlines()[-1]], cwd=folder, capture_output=True, text=True); assert run.returncode and r"\overset{!}{=}" in run.stderr, run.stderr
+PY
+check "every export works word for word as the agents are told, and downloads nothing" main python - < "$work/told.py"
+check "every Debian package, git and pandoc have the link to their source" main python -c '
+import os
+links = {line.split()[0]: line.split()[2] for line in open("/usr/share/licenses/sources.txt")}
+packages = {name for name in os.listdir("/var/lib/dpkg/status.d") if not name.endswith(".md5sums")}
+assert set(links) == packages | {"git", "pandoc"}, set(links) ^ packages
+assert links.pop("git").startswith("https://www.kernel.org/") and links.pop("pandoc").startswith("https://github.com/jgm/pandoc/") and all(link.startswith("https://snapshot.debian.org/package/") for link in links.values()), links'
+check "nbconvert does not offer an agent what cannot work here" main bash -c '
+    ! jupyter nbconvert --to webpdf /work/plain.ipynb > /tmp/webpdf 2>&1 && grep -q "Unknown exporter" /tmp/webpdf'
+check "JupyterLab's menu has the exports that it should, and each works" lab '
+formats = set(lab.get("http://localhost:8888/api/nbconvert").json())
+assert formats == {"custom", "docx", "html", "latex", "markdown", "notebook", "odt", "pdf", "python"}, formats
+for kind, start in (("pdf", b"%PDF"), ("docx", b"PK"), ("odt", b"PK"), ("latex", b"PK"), ("html", b"<!DOCTYPE"), ("markdown", b"PK")):
+    answer = lab.get(f"http://localhost:8888/nbconvert/{kind}/vector.ipynb?download=true")
+    assert answer.ok and answer.content.strip().startswith(start) and "vector." in answer.headers["Content-Disposition"], kind + answer.text[:300]'
+
 # --- the commercial agents: none is here, and one that the user installs gets the same as the others
 check "install-agent names them, and takes no other name" main bash -c 'install-agent | grep -q "claude update" && ! install-agent nobody'
 cat > "$work/mcp.py" <<'PY'
@@ -316,6 +487,13 @@ check "Claude Code: the jupyter tools allowed, the host's rules kept" main bash 
     'jq -e ".permissions == {deny: [\"WebSearch\"], allow: [\"mcp__jupyter\"]}" ~/.claude/settings.json && [ "$(stat -c %a ~/.claude/settings.json)" = 600 ]'
 check "Claude Code: the host's address becomes one that leads there" \
     main bash -c 'jq -e ".env.ANTHROPIC_BASE_URL == \"http://host.docker.internal:8080/x\"" ~/.claude/settings.json'
+# shellcheck disable=SC2016  # for the shell in the container
+check "Claude Code: the model's context is the one that its server says, and another server's stays" main bash -c '
+    export HOME=/tmp/other; mkdir -p "$HOME/.claude"
+    context() { echo "{\"env\": {\"ANTHROPIC_BASE_URL\": \"$1\", \"ANTHROPIC_MODEL\": \"stub\", \"CLAUDE_CODE_MAX_CONTEXT_TOKENS\": \"1000\"}}" > "$HOME/.claude/settings.json"
+        /opt/agents.sh models; jq -r .env.CLAUDE_CODE_MAX_CONTEXT_TOKENS "$HOME/.claude/settings.json"; }
+    here=$(context http://127.0.0.1:18080 | tail -1); there=$(context http://127.0.0.1:180 | tail -1); HOME=/home/jupyter /opt/agents.sh models
+    echo "$here $there"; [ "$here $there" = "65536 1000" ]'
 check "Claude Code: the instructions are a rule, no longer CLAUDE.md" main bash -c '[ ! -e ~/.claude/CLAUDE.md ] && cmp ~/.claude/rules/jupyter.md /opt/config/AGENTS.md'
 check "Claude Code: plugin records no longer name /root" main bash -c '! grep -r /root ~/.claude/plugins && grep -q /home/jupyter/.claude ~/.claude/plugins/installed_plugins.json'
 # shellcheck disable=SC2016  # for the shell in the container
@@ -346,7 +524,8 @@ def setting(plugin, name):
     validate({name: schema["properties"][name]["default"]}, schema)
     return schema["properties"][name]["default"]
 layout = setting("@jupyterlab/application-extension:shell", "layout")
-assert layout["multiple"].get("Terminal") == layout["single"].get("Terminal") == {"area": "right"}, layout
+for kind in ("Terminal", "Web Agent"):
+    assert layout["multiple"].get(kind) == layout["single"].get(kind) == {"area": "right"}, layout
 assert setting("@jupyterlab/apputils-extension:notification", "fetchNews") == "false"
 assert setting("@jupyterlab/apputils-extension:notification", "checkForUpdates") is False
 async def tools():
@@ -414,7 +593,10 @@ check "a model server's odd names are not taken" main bash -c 'for _ in $(seq 40
 podman restart "$id-main" > /dev/null
 check "restart: up, and answers once it says so" up main http 2
 
-# --- the stop: the server gets to save the open notebooks
+# --- the stop: the server gets to save the open notebooks, also when web agents run (jupyter_server_config.py, simpervisor)
+sed 's/^exec(sys.argv\[1\])$/for name in ("opencode", "openwork", "openworker"): assert lab.get(f"http:\/\/localhost:8888\/{name}\/", timeout=90).ok, name/' \
+    "$work/launcher.py" > "$work/web.py"
+check "the web agents run again" main python - < "$work/web.py"
 cat > "$work/edit.py" <<'PY'
 # A client of the live document, as a browser tab is one: joins the notebook's room, changes a cell, and leaves.
 import asyncio, http.cookies, json
@@ -455,6 +637,7 @@ SECONDS=0
 podman stop "$id-main" > /dev/null 2>&1
 check "stops by itself, exit status 0 (${SECONDS} s)" test "$(podman inspect -f '{{.State.ExitCode}}' "$id-main")" = 0
 check "the edit is in the file" grep -q 'typed by the researcher' "$work/work/live.ipynb"
+check "the web agents had the time to end" test -e "$home/.config/coworker/recordings.db.stopped"
 
 if [ "$failed" != 0 ]; then echo "tests/image.sh: $image FAILS" >&2; exit 1; fi
 echo "tests/image.sh: $image passes"

@@ -1,0 +1,26 @@
+# OpenWorker's packages: an environment of its own (/opt/openworker), because some of them exclude JupyterLab's. uv.lock pins
+# every one of them with its hashes, and OpenWorker itself, from its source: on PyPI there is only a placeholder of that name.
+# The source is that of a commit: the newest version with a number, 0.3.4, is of October, 960 commits before it.
+# A new version: its address here, `uv lock`, and OPENWORKER_* in image/Containerfile.
+[project]
+name = "openworker-environment"
+version = "0.0.0"
+description = "OpenWorker for the container image"
+requires-python = "==3.14.*"
+dependencies = ["openworker==0.3.4"]
+
+[dependency-groups]
+# What OpenWorker is built with: named here for its hash to be in uv.lock, and gone from the environment after the build.
+build = ["setuptools==84.2.1"]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+default-groups = []
+no-build-isolation-package = ["openworker"]
+# Its terminal interface, which is not used here, and two parts of uvicorn: one is for developers, and without the other it
+# takes Python's own event loop.
+exclude-dependencies = ["textual", "uvloop", "watchfiles"]
+
+[tool.uv.sources]
+openworker = { url = "https://github.com/andrewyng/openworker/archive/b054c4ac30895b53ec6c3e552e948da574ec1497.tar.gz" }

@@ -5,12 +5,14 @@
     "layout": {
       "single": {
         "Terminal": { "area": "right" },
+        "Web Agent": { "area": "right" },
         "Linked Console": { "area": "down" },
         "Inspector": { "area": "down" },
         "Cloned Output": { "area": "down" }
       },
       "multiple": {
-        "Terminal": { "area": "right" }
+        "Terminal": { "area": "right" },
+        "Web Agent": { "area": "right" }
       }
     }
   }

@@ -17,6 +17,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 const written = file => (fs.existsSync(path.join(WORK_DIR, file)) ? fs.readFileSync(path.join(WORK_DIR, file), 'utf8') : '');
 let failed = 0;
 async function check(name, test) {
+    if (process.env.ONLY && !name.match(process.env.ONLY)) return;
     try {
         console.log(`ok    ${name}${await test().then(info => (info ? ` (${info})` : ''))}`);
     } catch (e) {
@@ -168,6 +169,15 @@ await check('a click on its tab brings it to the front', async () => {
     await page.locator('#jp-main-dock-panel .lm-TabBar-tab', { hasText: 'only.ipynb' }).click();
     await until('it, in front', now => now.front === 'only');
 });
+await check('the menu exports a notebook to HTML, and asks nothing', async () => {
+    await page.click('#jp-MainMenu >> text=File');
+    await page.hover('.lm-Menu >> text=Save and Export Notebook As');
+    const answer = context.waitForEvent('response', { predicate: r => r.url().includes('/nbconvert/html/'), timeout: 15000 }).catch(() => null);
+    await page.locator('.lm-Menu-itemLabel', { hasText: /^HTML$/ }).click();
+    const file = await answer;
+    assert(await page.locator('.jp-Dialog').count() === 0, 'a question is on the screen');
+    assert(file?.ok() && /attachment.*\.html/.test(file.headers()['content-disposition']), `no file came: ${file?.status()}`);
+});
 const card = (section, title) => page.locator('.jp-Launcher-section', { has: page.locator('.jp-Launcher-sectionTitle', { hasText: section }) })
     .locator('.jp-LauncherCard', { has: page.getByText(title, { exact: true }) });
 await check('a new chat opens beside the notebook, and not as a tab', async () => {
@@ -272,6 +282,59 @@ await check('a click on it starts the agent beside the notebook, and the termina
     assert(await page.locator('.jp-Terminal').count() === before, 'its terminal is still on the screen');
     assert(String(await terminals()) === String(running), `terminals: ${await terminals()}`);
     assert(String((await screen()).tabs) === String(tabs), `tabs: ${(await screen()).tabs}`);
+});
+// The web agents, each asked for a notebook, as a researcher does: a click in the panel, and typing.
+const WEB_AGENT = '#jp-right-stack .jp-MainAreaWidget.jp-ServerProxy:not(.lm-mod-hidden) iframe'; // the one that is shown
+async function askWebAgent(title) {
+    const name = `web-${title.toLowerCase().replace(' ', '-')}.ipynb`;
+    await until('the launcher', now => now.front === 'Launcher');
+    const { tabs } = await screen();
+    await card('Console', title).click();
+    const panel = page.locator(WEB_AGENT);
+    await panel.waitFor({ timeout: 60000 });
+    const input = panel.contentFrame().locator('textarea, [contenteditable=true]').first();
+    await input.waitFor({ state: 'attached', timeout: 60000 });
+    await sleep(3000);
+    const box = await panel.boundingBox();
+    assert(box.width >= MIN_WIDTH, `the panel is ${box.width} px wide`);
+    // OpenCode draws its page itself: what is typed goes to an input field that cannot be seen, after a click into the picture.
+    if (title === 'OpenCode Web') await page.mouse.click(box.x + box.width / 2, box.y + box.height - 95); else await input.focus();
+    await page.keyboard.type(`Make a notebook named ${name}`);
+    await sleep(300);
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 300 && !written(name); i++) await sleep(100);
+    assert(written(name), 'it made no notebook');
+    const now = await screen();
+    assert(now.front === 'Launcher' && now.tabs.filter(tab => !tab.startsWith('web-')).length === tabs.filter(tab => !tab.startsWith('web-')).length, `in front: ${now.front}, of ${now.tabs}`);
+}
+// Images that reached the model: model_stub.py writes down what it is sent.
+const pictures = () => new Promise(done => execFile('podman', ['exec', CONTAINER, 'grep', '-c', 'image_url', '/tmp/stub.log'], (_, out) => done(Number(out))));
+async function showWebAgent(title) {
+    const before = await pictures();
+    const frame = page.locator(WEB_AGENT).contentFrame();
+    await frame.locator('input[type=file]').first().setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: await page.screenshot({ clip: { x: 0, y: 0, width: 64, height: 64 } }) });
+    await sleep(1000);
+    await frame.locator('textarea, [contenteditable=true]').first().focus();
+    await page.keyboard.type('What is in this picture?');
+    await sleep(300);
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 100 && await pictures() === before; i++) await sleep(200);
+    assert(await pictures() > before, 'the model got no image');
+}
+for (const title of ['OpenCode Web', 'OpenWork', 'OpenWorker']) {
+    await check(`${title} opens beside the notebook, and makes one when asked`, () => askWebAgent(title));
+    // OpenCode draws its page itself: there is no field for a file to be found.
+    if (title !== 'OpenCode Web') await check(`${title} shows the model a picture`, () => showWebAgent(title));
+}
+await check("OpenWorker knows the model's context", async () => {
+    const log = await new Promise(done => execFile('podman', ['logs', CONTAINER], { maxBuffer: 1e8 }, (_, out, err) => done(out + err)));
+    assert(!/has no context window/.test(log), log.match(/.*has no context window.*/)?.[0]);
+});
+await check('the web agents are there again after a reload', async () => {
+    await sleep(2000);
+    await page.reload();
+    await page.locator('#jp-right-stack .jp-ServerProxy iframe').first().waitFor({ state: 'attached', timeout: 60000 });
+    assert(await page.locator('#jp-right-stack .jp-ServerProxy iframe').count() === 3, 'not all three');
 });
 await check('no error in the page', async () => assert(errors.length === 0, `${errors.length}: ${errors[0]}`));
 await browser.close();

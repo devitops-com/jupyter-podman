@@ -3,10 +3,15 @@
 #
 #   pyvenv    uv at one version, from astral.sh, the CPython 3.14 it manages, and the venv from uv.lock: every
 #             package at one version, by its hash
-#   opencode  OpenCode, compiled here from its source, without a part that is not open source
+#   opencode  OpenCode, compiled here from its source, without a part that is not open source, and its web interface
 #   pi        Pi, its release program, and the adapter through which JupyterLab's chat talks to it
+#   openwork  OpenWork's server, with its web interface from its source, and Node.js for it
+#   openworker  OpenWorker, a Python environment of its own, with its interface from its source
+#   typst     Typst and the packages with which a notebook becomes a PDF (exporters/)
+#   pandoc    pandoc, for Word, OpenDocument and other documents (exporters/)
+#   git       git, compiled from its project's release
 #   toolbox   the command-line tools an agent and a terminal need, as files taken out of Debian's packages
-#   runtime   distroless (Debian's libc, libstdc++, OpenSSL, CA certificates, time zones), plus the four above
+#   runtime   distroless (Debian's libc, libstdc++, OpenSSL, CA certificates, time zones), plus the others
 #
 # The image is published, so everything in it may be passed on: no agent with commercial terms, and the licence of each
 # part goes with it (/usr/share/licenses, /usr/share/doc/*/copyright). image-check.py looks for both. The commercial
@@ -14,7 +19,7 @@
 #
 # Unlike Basalt's image this one has a shell, on purpose: a JupyterLab terminal is one, the agents run their commands
 # in one, and `!command` in a notebook runs one. What it does not have: a system Python (the one Python is the CPython
-# 3.14 that uv manages), a package manager, a compiler, Perl, Node.js, pip, a setuid program, or anything that runs as
+# 3.14 that uv manages), a package manager, a compiler, Perl, pip, a setuid program, or anything that runs as
 # root.
 #
 # Nothing in the image is writable for the user it runs as, but for HOME, /venv and the mount points. HOME is a mounted
@@ -23,6 +28,8 @@
 
 ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:latest
+# For two stages: the program and its web interface.
+ARG OPENCODE_VERSION=2.6.7
 
 # ---------------------------------------------------------------- pyvenv stage
 FROM ${DEBIAN_IMAGE} AS pyvenv
@@ -57,7 +64,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-workspace --python "${PYTHON_VERSION}"
 
 # jupyter-server-documents 0.3.3 with the fix of its open PR #295, and jupyter-ai-tools 0.8.0 so that what the agent
-# opens stays in the background, and jupyter-app-launcher 0.3.3 for the agents' icons. Each script stops the build when the lines it replaces are no longer there. Compiled again afterwards: the user of the image cannot write bytecode.
+# opens stays in the background, and jupyter-app-launcher 0.3.3, JupyterLab and others for the agents' icons and panels, and for the exports. Each script stops the build when the lines it replaces are no longer there. Compiled again afterwards: the user of the image cannot write bytecode.
 COPY patches/ patches/
 RUN /opt/venv/bin/python patches/jsd295_hotfix.py \
  && /opt/venv/bin/python patches/open_in_background.py \
@@ -68,10 +75,18 @@ RUN /opt/venv/bin/python patches/jsd295_hotfix.py \
 COPY change_feed/ change_feed/
 COPY harness/ harness/
 COPY janitor/ janitor/
+COPY exporters/ exporters/
 # constraints.txt: uv does not see this venv's packages from the one in /venv, and would put the newest numpy over the
 # image's for anything that needs numpy. As constraints (UV_CONSTRAINT below) they keep the versions they have here.
 RUN uv sync --locked --no-dev --no-editable --python "${PYTHON_VERSION}" \
  && uv export --frozen --no-dev --no-emit-workspace --no-hashes --no-header --no-annotate > /opt/venv/constraints.txt
+
+# These exports of nbconvert need LaTeX or a browser, which are not here. They would only fail, in JupyterLab's menu and for
+# an agent, which then sets out to install what they want. Those of the names pdf and html are those of exporters/ instead.
+RUN exporters=$(echo /opt/venv/lib/python3.14/site-packages/nbconvert-*.dist-info/entry_points.txt) \
+ && for name in html pdf qtpdf qtpng webhtml webpdf; do \
+        grep -q "^$name = " "$exporters" && sed -i "/^$name = /d" "$exporters" || exit 1; \
+    done
 
 # Notebooks run on /venv, which sees every package of this one and takes new ones.
 COPY --chmod=0644 config/kernel.json /opt/venv/share/jupyter/kernels/python3/kernel.json
@@ -144,7 +159,7 @@ COPY image/notices.sh /usr/local/bin/notices
 # stay in no layer.
 FROM bun AS opencode
 
-ARG OPENCODE_VERSION=2.6.7
+ARG OPENCODE_VERSION
 ARG OPENCODE_SHA256=0f77d5d2b259c8149bc89bbb5ef4d18cc659f336c64bca553aa8f103f2ef1f1c
 # hadolint ignore=DL3003
 RUN set -eu; \
@@ -176,6 +191,24 @@ RUN set -eu; \
     cp "$media" "$(dirname "$media")"/LICENSE* /licenses/opencode/opentui/; \
     cd /; rm -rf /src /tmp/* /root/.bun /root/.cache; \
     /opencode/usr/local/bin/opencode --version | grep -F "${OPENCODE_VERSION}"
+
+# OpenCode's web interface (MIT, its fonts OFL), taken out of the project's own release program. Built from its source it is
+# the same, after ten minutes on 24 processors. The program itself, with Anthropic's SDK in it, stays in this stage. The
+# files are the same for every processor.
+FROM bun AS opencode-web
+
+ARG OPENCODE_VERSION
+ARG OPENCODE_WEB_SHA256=528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217
+COPY image/opencode-web.js /
+RUN set -eu; \
+    curl -fsSL --retry 3 -o /tmp/opencode.tgz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64-baseline.tar.gz"; \
+    echo "$OPENCODE_WEB_SHA256  /tmp/opencode.tgz" | sha256sum -c -; \
+    mkdir /tmp/opencode; \
+    tar -xzf /tmp/opencode.tgz --no-same-owner -C /tmp/opencode; \
+    bun /opencode-web.js "$(find /tmp/opencode -type f -name opencode)" /opt/opencode-web; \
+    rm -r /tmp/opencode*; \
+    mkdir -p /licenses/opencode/web; \
+    cp /opt/opencode-web/LICENSE /opt/opencode-web/THIRD_PARTY_NOTICES.md /licenses/opencode/web/
 
 # Pi, its release program (MIT), with the files it needs beside it. Without one of its examples: that has a game compiled
 # into it whose licence is another. pi-acp, the adapter for JupyterLab's chat (MIT), is one file of JavaScript, made here
@@ -215,6 +248,259 @@ RUN set -eu; \
     rm -rf node_modules /root/.bun; \
     install -D -m 0755 pi-acp.sh /links/usr/local/bin/pi-acp; \
     ln -s /opt/pi/pi /links/usr/local/bin/pi
+
+# ---------------------------------------------------------------- node stage
+# Node.js as its project releases it: the whole of it, with npm, builds the web interfaces of OpenWork and OpenWorker.
+# Into the image goes the program alone, for OpenWork's server, under /opt and not in PATH.
+FROM ${DEBIAN_IMAGE} AS node
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl jq xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256_AMD64=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+ARG NODE_SHA256_ARM64=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) arch=x64 sha=$NODE_SHA256_AMD64 ;; \
+        arm64) arch=arm64 sha=$NODE_SHA256_ARM64 ;; \
+        *) echo "no Node.js for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$arch.tar.xz"; \
+    echo "$sha  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz --strip-components=1 --no-same-owner -C /usr/local; \
+    rm /tmp/node.tar.xz; \
+    [ "$(node --version)" = "v$NODE_VERSION" ]; \
+    install -D -m 0755 /usr/local/bin/node /opt/node/bin/node; \
+    install -D -m 0644 /usr/local/LICENSE /licenses/node/LICENSE
+COPY --chmod=0755 image/notices.sh /usr/local/bin/notices
+
+# ---------------------------------------------------------------- openwork stage
+# OpenWork: its server is its npm package, by image/openwork/package-lock.json. The web interface in that package works
+# only at the root of a host, reports to PostHog, and asks OpenWork's service and Google for this and that. So it is built
+# here from the source, with the project's own script and lock file: OPENWORK_ELECTRON_BUILD, which is for its desktop
+# app, makes the addresses in it relative, an empty key turns PostHog off (Sentry has none), DISABLE_OPENWORK_MODELS
+# the advertising of its hosted models, and patch.sh does the rest.
+#
+# The package also has 11 MB of modules for the OpenCode 1 that it would download, and PDFium twice.
+#
+# The licences: the source maps say which packages are in the web interface, but not those of its style sheets, which are
+# named; comments in the server's bundle say which are in that. Their texts are taken from the installed packages, hence
+# the filter for the server. Without the sandbox for virtual machines, which is in neither. The package that has PDFium
+# in it does not say what is in PDFium; another build of it does (its html file is about Rust, which this one is without).
+# Parts of the interface come from OpenWork's folder ee. In a web page they are under the MIT licence by the terms of that
+# folder, whose text has to go with them. Nothing of it is in the server, and the build stops when there is.
+FROM node AS openwork
+
+ARG OPENWORK_VERSION=0.18.84
+ARG OPENWORK_SHA256=67ab5d9a6321ff6cadf51aec9982ca8d3d8c325a632d02cbe382d3253c8a664a
+ARG PNPM_VERSION=11.4.0
+ARG PNPM_SHA256=e74106a5a0eb2569f4583504420ead5fc1c263e417a3216cab1cbe0ccdcb4eae
+ARG PDFIUM_BUILD=8244
+ARG PDFIUM_SHA256=5f90e4c9a93df1292f91c6153758dfe06446457f1cd2d68e2394db163db27048
+COPY image/openwork/ /build/
+# hadolint ignore=DL3003
+RUN set -eu; \
+    mkdir -p /src /pnpm /bundled /opt/openwork /licenses/openwork/pdfium; \
+    curl -fsSL --retry 3 -o /tmp/openwork.tgz "https://codeload.github.com/different-ai/openwork/tar.gz/refs/tags/v${OPENWORK_VERSION}"; \
+    curl -fsSL --retry 3 -o /tmp/pnpm.tgz "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz"; \
+    curl -fsSL --retry 3 -o /tmp/pdfium.tgz "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F${PDFIUM_BUILD}/pdfium-wasm.tgz"; \
+    printf '%s  %s\n' "$OPENWORK_SHA256" /tmp/openwork.tgz "$PNPM_SHA256" /tmp/pnpm.tgz "$PDFIUM_SHA256" /tmp/pdfium.tgz | sha256sum -c -; \
+    tar -xzf /tmp/openwork.tgz --strip-components=1 --no-same-owner -C /src; \
+    tar -xzf /tmp/pnpm.tgz --strip-components=1 --no-same-owner -C /pnpm; \
+    tar -xzf /tmp/pdfium.tgz --no-same-owner -C /licenses/openwork/pdfium --strip-components=1 --exclude='*.html' licenses; \
+    [ "$(jq -r '.packageManager | sub("[+].*"; "")' /src/package.json)" = "pnpm@$PNPM_VERSION" ]; \
+    ln -s /pnpm/bin/pnpm.mjs /usr/local/bin/pnpm; \
+    cp /build/package.json /build/package-lock.json /opt/openwork/; \
+    cd /opt/openwork; \
+    npm ci --ignore-scripts --omit=dev --no-audit --no-fund; \
+    rm -r package-lock.json node_modules/.bin node_modules/.package-lock.json; \
+    find node_modules -name "*.md" ! -name "LICENSE*" -delete; \
+    server=/opt/openwork/node_modules/openwork-server; \
+    [ "$(jq -r .version "$server/package.json")" = "$OPENWORK_VERSION" ]; \
+    rm -r "$server/web" "$server"/dist/opencode-plugin-deps-*.tgz; \
+    ln -sf ../pdfium.wasm "$server/dist/opencode-plugins/pdfium.wasm"; \
+    bash /build/patch.sh /src "$server"; \
+    cd /src; \
+    export CI=1 OPENWORK_ELECTRON_BUILD=1 VITE_OPENWORK_POSTHOG_KEY='' VITE_DISABLE_OPENWORK_MODELS=1 \
+        VITE_OPENWORK_APP_VERSION="$OPENWORK_VERSION"; \
+    pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only --os linux --cpu "$(node -p process.arch)" --libc glibc \
+        --filter '@openwork/app...' --filter 'openwork-server...' --filter '!@openwork/sandbox-microsandbox'; \
+    pnpm --filter @openwork/app run build:selfhost --sourcemap hidden; \
+    { jq -r '.sources[]' apps/app/dist/assets/*.map; grep -h '^// ' "$server"/dist/openwork-server.mjs "$server"/dist/opencode-plugins/*.js; } > /tmp/sources; \
+    if grep '^// .*\bee/' /tmp/sources; then echo "the server has code of the folder ee in it" >&2; exit 1; fi; \
+    { grep -oE 'node_modules/\.pnpm/[^/]+/node_modules/(@[^/]+/)?[^/]+' /tmp/sources; \
+      for name in tailwindcss tw-animate-css shadcn katex @fontsource-variable/geist @fontsource-variable/ibm-plex-sans; do \
+          realpath --relative-to=. "apps/app/node_modules/$name"; \
+      done; } | sort -u | xargs -d '\n' cp -R --parents -t /bundled; \
+    notices /bundled > /licenses/openwork/THIRD-PARTY.txt; \
+    install -m 0644 LICENSE /licenses/openwork/LICENSE; \
+    install -m 0644 ee/LICENSE /licenses/openwork/LICENSE-EE; \
+    find apps/app/dist -name '*.map' -delete; \
+    cp -R apps/app/dist "$server/web"; \
+    install -m 0755 /build/engine.sh /opt/openwork/engine; \
+    chmod -R u=rwX,go=rX /opt/openwork /licenses; \
+    cd /; rm -rf /src /pnpm /bundled /build /tmp/* /root/.npm /root/.cache /root/.local; \
+    node "$server/bin/openwork-server.mjs" --version | grep -xF "$OPENWORK_VERSION"
+
+# ---------------------------------------------------------------- openworker stages
+# OpenWorker (MIT), in two stages. The first makes the web interface of its desktop app from the source, with the packages
+# of its own lock file and without their scripts. What came into that source without its licence gets it here: the fonts
+# (OFL) and the logos. The logo of BytePlus goes: OpenWorker has it by a permission of its own. SheetJS, which shows
+# spreadsheets, is in npm's registry only up to a version with two known vulnerabilities: here it is its makers' newer one.
+FROM node AS openworker-gui
+
+ARG OPENWORKER_REVISION=b054c4ac30895b53ec6c3e552e948da574ec1497
+ARG OPENWORKER_SHA256=ac4d04a1e4094a6782d2f6fdf9616d5e0ac0a19b6c2fc37c83c4564b8d795dce
+ARG OPENWORKER_LICENSES="fonts/Inter:262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a:rsms/inter/v4.1/LICENSE.txt \
+fonts/JetBrainsMono:30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad:JetBrains/JetBrainsMono/v2.304/OFL.txt \
+fonts/Manrope:58172e0c0fac2cda8a37b348164bb55e44b0e69051e557e92b1d3f6910141f7b:google/fonts/16c2976c68c3137c09c69c8e9d3deada699d157e/ofl/manrope/OFL.txt \
+logos/lobe-icons:add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a:lobehub/lobe-icons/v6.21.0/LICENSE \
+python/primp:64f0fdb426abd21f75b48e2ff93b9976b8c374bab3538af33d3c6d3f7c7efae7:deedy5/primp/v2.1.0/LICENSE"
+ARG XLSX_VERSION=0.20.3
+ARG XLSX_INTEGRITY=sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==
+# hadolint ignore=DL3003
+RUN set -eu; \
+    mkdir -p /src /opt/openworker /licenses/openworker/fonts /licenses/openworker/logos /licenses/openworker/python; \
+    curl -fsSL --retry 3 -o /tmp/openworker.tgz "https://github.com/andrewyng/openworker/archive/${OPENWORKER_REVISION}.tar.gz"; \
+    echo "$OPENWORKER_SHA256  /tmp/openworker.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/openworker.tgz --strip-components=1 --no-same-owner -C /src; \
+    install -m 0644 /src/LICENSE /licenses/openworker/; \
+    for part in $OPENWORKER_LICENSES; do \
+        name=${part%%:*} rest=${part#*:}; sha=${rest%%:*} path=${rest#*:}; \
+        curl -fsSL --retry 3 -o "/licenses/openworker/$name.txt" "https://raw.githubusercontent.com/$path"; \
+        echo "$sha  /licenses/openworker/$name.txt" | sha256sum -c -; \
+    done; \
+    printf '%s\n' "llama.cpp: selfhst/icons, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/" \
+        "vLLM: homarr-labs/dashboard-icons, Apache License 2.0, /usr/share/common-licenses/Apache-2.0" \
+        "the other providers of models: lobe-icons.txt; the services: simple-icons, CC0" > /licenses/openworker/logos/README.txt; \
+    cd /src/surfaces/gui; \
+    [ "$(grep -c byteplus src/providers/logos.ts)" = 2 ]; \
+    sed -i /byteplus/d src/providers/logos.ts; \
+    rm src/providers/logos/byteplus.svg; \
+    xlsx="https://cdn.sheetjs.com/xlsx-${XLSX_VERSION}/xlsx-${XLSX_VERSION}.tgz"; \
+    jq -e '.packages["node_modules/xlsx"].version == "0.18.5"' package-lock.json > /dev/null; \
+    jq --arg url "$xlsx" '.dependencies.xlsx = $url' package.json > /tmp/package.json; \
+    jq --arg url "$xlsx" --arg version "$XLSX_VERSION" --arg integrity "$XLSX_INTEGRITY" '.packages[""].dependencies.xlsx = $url \
+        | .packages["node_modules/xlsx"] = {$version, resolved: $url, $integrity, license: "Apache-2.0"}' package-lock.json > /tmp/package-lock.json; \
+    cp /tmp/package.json /tmp/package-lock.json .; \
+    npm ci --ignore-scripts --no-audit --no-fund; \
+    npx --no-install vite build; \
+    mv dist /opt/openworker/gui; \
+    install -m 0644 src-tauri/icons/128x128.png /opt/openworker/logo.png; \
+    install -m 0644 node_modules/tailwindcss/LICENSE /licenses/openworker/tailwindcss.txt; \
+    npm prune --omit=dev --ignore-scripts --no-audit --no-fund; \
+    notices node_modules > /licenses/openworker/THIRD-PARTY.txt; \
+    cd /; rm -rf /src /tmp/* /root/.npm
+
+# The second makes the server's environment, on the image's CPython: its packages exclude some of JupyterLab's. OpenWorker
+# itself is built from the same source: uv.lock has to name the same checksum. What it is built with goes again.
+FROM bun AS openworker
+
+ARG OPENWORKER_SHA256=ac4d04a1e4094a6782d2f6fdf9616d5e0ac0a19b6c2fc37c83c4564b8d795dce
+COPY --from=pyvenv /usr/local/python /usr/local/python
+COPY --from=pyvenv /usr/local/bin/uv /usr/local/bin/uv
+WORKDIR /src
+COPY image/openworker/pyproject.toml image/openworker/uv.lock ./
+RUN set -eu; \
+    export UV_PYTHON_INSTALL_DIR=/usr/local/python UV_PYTHON_PREFERENCE=only-managed UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 \
+           UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PROJECT_ENVIRONMENT=/opt/openworker; \
+    grep -qF "sha256:$OPENWORKER_SHA256" uv.lock; \
+    uv sync --locked --group build; \
+    uv sync --locked; \
+    rm -f /opt/openworker/.lock
+# The two parts are started together here, as in the container, and have to fit.
+COPY --from=openworker-gui /opt/openworker /opt/openworker
+COPY --chmod=0644 image/openworker/serve.py /opt/openworker/
+COPY image/openworker/check.py ./
+RUN /opt/openworker/bin/python -I check.py
+
+# ---------------------------------------------------------------- typst stage
+# Typst makes the PDF of a notebook (exporters/), and that of another document for pandoc. Its packages, from its own
+# registry, are here, so that nothing is downloaded: Callisto shows a notebook, the others are what it needs.
+FROM ${DEBIAN_IMAGE} AS typst
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ARG TYPST_VERSION=0.15.1
+ARG TYPST_SHA256_AMD64=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
+ARG TYPST_SHA256_ARM64=5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee
+ARG TYPST_PACKAGES="callisto-0.3.1:61a1139a5cb947bf39a6d3352d6368e976a871cd94e5538c6c1de1d3bb13e0a3 \
+cmarker-0.1.10:7e5d7a0365aa1d32273bddb4511c62e47ab9d63093c905184ba04ca62064aafc \
+mitex-0.2.8:0d61f11a20d340470bd7de8bc7cf2dd3e3815381f073fd69fd975689f9f7d31c \
+based-0.2.0:37bf8dd31b40ef67149ee971b1809e197246b23342a48984ec51a9a554ae6542 \
+percencode-0.1.0:bd8c7ca8cf84999232adb743d79de0e6b4bab3cccec34418ec3d0243c29c5ab8"
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) arch=x86_64 sha=$TYPST_SHA256_AMD64 ;; *) arch=aarch64 sha=$TYPST_SHA256_ARM64 ;; esac; \
+    curl -fsSL --retry 3 -o /tmp/typst.tar.xz "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-$arch-unknown-linux-musl.tar.xz"; \
+    echo "$sha  /tmp/typst.tar.xz" | sha256sum -c -; \
+    mkdir -p /tmp/typst /licenses/typst; \
+    tar -xJf /tmp/typst.tar.xz --strip-components=1 --no-same-owner -C /tmp/typst; \
+    install -D -m 0755 /tmp/typst/typst /typst/usr/local/bin/typst; \
+    install -m 0644 /tmp/typst/LICENSE /tmp/typst/NOTICE /licenses/typst/; \
+    for package in $TYPST_PACKAGES; do \
+        name=${package%%:*}; to=/typst/usr/share/typst/packages/preview/${name%-*}/${name##*-}; \
+        curl -fsSL --retry 3 -o /tmp/package.tgz "https://packages.typst.org/preview/$name.tar.gz"; \
+        echo "${package#*:}  /tmp/package.tgz" | sha256sum -c -; \
+        mkdir -p "$to"; \
+        tar -xzf /tmp/package.tgz --no-same-owner -C "$to"; \
+        [ -s "$to/LICENSE" ]; \
+    done; \
+    chmod -R u=rwX,go=rX /typst; \
+    rm -r /tmp/typst* /tmp/package.tgz
+
+# ---------------------------------------------------------------- pandoc stage
+# pandoc makes Word, OpenDocument and other documents (exporters/). Its own pages are US Letter, and its font for code in Word
+# is one that only Microsoft's programs have: a4.docx and a4.odt are its patterns on A4, for its option --reference-doc.
+# LibreOffice shows formulas and tables right by docx.lua (--lua-filter) and odt.lua (--to). Tables have lines, as in the PDF.
+FROM ${DEBIAN_IMAGE} AS pandoc
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip zip \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+ARG PANDOC_VERSION=3.15
+ARG PANDOC_SHA256_AMD64=b1b952cf00581713d9141f571b1855bc40fc766061ea97e51bba6f48efa0ddac
+ARG PANDOC_SHA256_ARM64=715e5137b7594c243c4f5462ebae6d62d9d3f5bfa826f4ae833ade5e40a07052
+ARG PANDOC_COPYRIGHT_SHA256=842e33ef01625e93f85bebb8bac83aa570186b7aa77a09971257cc29f8f60740
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) sha=$PANDOC_SHA256_AMD64 ;; *) sha=$PANDOC_SHA256_ARM64 ;; esac; \
+    curl -fsSL --retry 3 -o /tmp/pandoc.tar.gz "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-linux-$TARGETARCH.tar.gz"; \
+    echo "$sha  /tmp/pandoc.tar.gz" | sha256sum -c -; \
+    mkdir -p /pandoc/usr/local/bin /pandoc/usr/share/pandoc /licenses/pandoc; \
+    tar -xzf /tmp/pandoc.tar.gz --strip-components=2 --no-same-owner -C /pandoc/usr/local/bin "pandoc-${PANDOC_VERSION}/bin/pandoc"; \
+    curl -fsSL --retry 3 -o /licenses/pandoc/COPYRIGHT "https://raw.githubusercontent.com/jgm/pandoc/${PANDOC_VERSION}/COPYRIGHT"; \
+    echo "$PANDOC_COPYRIGHT_SHA256  /licenses/pandoc/COPYRIGHT" | sha256sum -c -; \
+    rm /tmp/pandoc.tar.gz
+
+WORKDIR /tmp/pattern
+RUN set -eu; \
+    for kind in docx odt; do /pandoc/usr/local/bin/pandoc --print-default-data-file "reference.$kind" > "/pandoc/usr/share/pandoc/a4.$kind"; done; \
+    unzip -q /pandoc/usr/share/pandoc/a4.docx word/document.xml word/styles.xml; \
+    unzip -q /pandoc/usr/share/pandoc/a4.odt styles.xml; \
+    sed -i 's#</w:footnotePr>#&<w:pgSz w:w="11906" w:h="16838"/>#' word/document.xml; \
+    sed -i 's/"Consolas"/"Courier New"/g' word/styles.xml; \
+    sed -i '/w:styleId="Table"/,/<\/w:style>/ s#<w:tblCellMar>#<w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders>&#' word/styles.xml; \
+    sed -i 's/fo:page-width="8.5in"/fo:page-width="21cm"/; s/fo:page-height="11in"/fo:page-height="29.7cm"/' styles.xml; \
+    sed -i 's#</office:styles>#<style:style style:name="Formula_20_line" style:display-name="Formula line" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:text-align="center"/></style:style>&#' styles.xml; \
+    grep -q 'w:pgSz w:w="11906"' word/document.xml; grep -q '"Courier New"' word/styles.xml; grep -q 'w:tblBorders' word/styles.xml; \
+    grep -q 'page-width="21cm"' styles.xml; grep -q 'page-height="29.7cm"' styles.xml; grep -q 'Formula_20_line' styles.xml; \
+    zip -q /pandoc/usr/share/pandoc/a4.docx word/document.xml word/styles.xml; \
+    zip -q /pandoc/usr/share/pandoc/a4.odt styles.xml; \
+    chmod -R u=rwX,go=rX /pandoc /licenses
+COPY --chmod=644 exporters/columns.lua exporters/docx.lua exporters/odt.lua /pandoc/usr/share/pandoc/
 
 # ---------------------------------------------------------------- git stage
 # git from its project's own release: Debian's has vulnerabilities that were fixed on 2026-11-10, also in its backports.
@@ -338,10 +624,25 @@ COPY --from=pyvenv /licenses/ /usr/share/licenses/
 # The agents: OpenCode is one program; Pi is one with files beside it, under /opt.
 COPY --from=opencode /opencode/ /
 COPY --from=opencode /licenses/ /usr/share/licenses/
+COPY --from=opencode-web /opt/opencode-web /opt/opencode-web
+COPY --from=opencode-web /licenses/ /usr/share/licenses/
 COPY --from=pi /opt/pi /opt/pi
 COPY --from=pi /opt/pi-acp /opt/pi-acp
 COPY --from=pi /links/ /
 COPY --from=pi /licenses/ /usr/share/licenses/
+
+# The web agents beside OpenCode's.
+COPY --from=openwork /opt/node /opt/node
+COPY --from=openwork /opt/openwork /opt/openwork
+COPY --from=openwork /licenses/ /usr/share/licenses/
+COPY --from=openworker /opt/openworker /opt/openworker
+COPY --from=openworker-gui /licenses/ /usr/share/licenses/
+
+# What the exports of a notebook need.
+COPY --from=typst /typst/ /
+COPY --from=typst /licenses/ /usr/share/licenses/
+COPY --from=pandoc /pandoc/ /
+COPY --from=pandoc /licenses/ /usr/share/licenses/
 
 # HOME and /venv are mode 1777, so the container can run as the host user's id, whatever that id is. The runtime
 # directory is not in /data: what it holds (the files by which the MCP proxy finds the server) describes processes, and
@@ -358,7 +659,7 @@ COPY --from=pi /licenses/ /usr/share/licenses/
 # without a question, and those of a repository that was cloned into /work could run code, or send the model server's key
 # to another address, as soon as an agent is started in its folder. (Pi asks before it trusts a project.)
 # PI_SKIP_VERSION_CHECK: no notice of updates for the copy in the image. DISABLE_TELEMETRY is for Claude Code, where the
-# user has installed it.
+# user has installed it. FASTMCP_CHECK_FOR_UPDATES: the notebook tools' server would ask PyPI for a newer version.
 ENV HOME=/home/jupyter \
     VIRTUAL_ENV=/venv \
     PATH=/home/jupyter/.local/bin:/home/jupyter/.opencode/bin:/venv/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
@@ -376,13 +677,19 @@ ENV HOME=/home/jupyter \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_FREE_MODELS=1 \
     OPENCODE_DISABLE_PROJECT_CONFIG=1 \
+    OPENCODE_WEB_DIR=/opt/opencode-web \
+    TYPST_PACKAGE_PATH=/usr/share/typst/packages \
     PI_SKIP_VERSION_CHECK=1 \
+    FASTMCP_CHECK_FOR_UPDATES=off \
     JUPYTER_APP_LAUNCHER_PATH=/tmp/agents/launcher \
     DISABLE_TELEMETRY=1
 
 COPY --from=config /files/ /
 COPY --chmod=0755 image/entrypoint.sh image/health.sh image/agents.sh /opt/
 COPY --chmod=0755 image/install-agent.sh /usr/local/bin/install-agent
+
+# Where the source of Debian's packages, of git and of pandoc is.
+RUN --mount=type=bind,source=image/sources.py,target=/sources.py ["/opt/venv/bin/python", "-IB", "/sources.py"]
 
 # This image, checked (image-check.py), as the user it runs as. It leaves nothing behind: what the programs it starts
 # write to HOME would be nobody's files there, in the way of the host user's id.

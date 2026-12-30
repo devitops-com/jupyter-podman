@@ -18,15 +18,15 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 SITE = "/opt/venv/lib/python3.14/site-packages"
-TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname jq less opencode openssl pi ps python "
-         "rg sed sh tar unzip uv uvx which xz").split()
+TOOLS = ("awk bash bzip2 cat clear curl diff fd file find git grep gzip hostname jq less opencode openssl pandoc pi ps python "
+         "rg sed sh tar typst unzip uv uvx which xz").split()
 # These do not know --version.
 OTHER_ARGS = {"awk": ["-W", "version"], "bzip2": ["--help"], "clear": ["-V"], "openssl": ["version"], "sh": ["-c", ":"],
               "unzip": ["-v"], "which": ["sh"]}
 ABSENT = "apt apt-get dpkg gcc cc make perl node npm npx bun pip pip3 ssh sudo su claude codex copilot".split()
 PACKAGES = ("ipykernel jupyter_ai jupyter_ai_acp_client jupyter_app_launcher jupyter_ai_runner.feed_client jupyter_ai_tools jupyter_change_feed "
-            "jupyter_janitor jupyter_server_documents jupyter_server_mcp jupyterlab jupyterlab_git matplotlib.pyplot "
-            "numpy plotly scipy.linalg").split()
+            "jupyter_janitor jupyter_exporters.office jupyter_exporters.page jupyter_exporters.pdf jupyter_server_documents jupyter_server_mcp jupyterlab jupyterlab_git matplotlib.pyplot "
+            "jupyter_server_proxy numpy plotly scipy.linalg").split()
 
 # Agents under commercial terms, by the names of their packages, by what a package says of its licence, and by what is in
 # their programs: a program can have another compiled into it, as OpenCode's own release has Anthropic's Agent SDK.
@@ -35,12 +35,14 @@ COMMERCIAL_TERMS = re.compile(r"commercial terms of service|anthropic\.com/legal
                               r"|^License(-Expression)?: .*(proprietary|UNLICENSED|SEE LICEN[CS]E)", re.IGNORECASE | re.MULTILINE)
 COMMERCIAL_BYTES = {b"CLAUDE_AGENT_SDK_VERSION": "Anthropic's Agent SDK", b"Anthropic PBC. All rights reserved": "Anthropic's code",
                     b"@github/copilot-linux": "GitHub Copilot CLI"}
-LICENSES = ("README.md bun/LICENSE.md cpython/LICENSE.cpython.txt jupyter-podman/LICENSE opencode/LICENSE opencode/THIRD-PARTY.txt "
+LICENSES = ("README.md bun/LICENSE.md cpython/LICENSE.cpython.txt jupyter-podman/LICENSE opencode/LICENSE opencode/THIRD-PARTY.txt opencode/web/LICENSE "
+            "node/LICENSE openwork/LICENSE openwork/LICENSE-EE openwork/THIRD-PARTY.txt openwork/pdfium/pdfium.txt openworker/LICENSE "
+            "openworker/THIRD-PARTY.txt openworker/fonts/Inter.txt openworker/logos/lobe-icons.txt openworker/tailwindcss.txt "
             "git/COPYING git/LGPL-2.1 opencode/opentui/FFMPEG-SOURCE.md opencode/opentui/LICENSE-FFMPEG pi/LICENSE pi/THIRD-PARTY.txt "
-            "pi-acp/THIRD-PARTY.txt uv/LICENSE-MIT").split()
+            "pandoc/COPYRIGHT pi-acp/THIRD-PARTY.txt typst/LICENSE typst/NOTICE uv/LICENSE-MIT").split()
 # Python packages that come without their licence's text, and where it is (image/LICENSES.md).
-LICENSED_ELSEWHERE = {"fastmcp-slim": "/usr/share/common-licenses/Apache-2.0"}
-LICENSED_ELSEWHERE |= dict.fromkeys(("jupyter-ai-runner", "jupyter-change-feed", "jupyter-janitor"),
+LICENSED_ELSEWHERE = {"fastmcp-slim": "/usr/share/common-licenses/Apache-2.0", "primp": "/usr/share/licenses/openworker/python/primp.txt"}
+LICENSED_ELSEWHERE |= dict.fromkeys(("jupyter-ai-runner", "jupyter-change-feed", "jupyter-janitor", "jupyter-exporters"),
                                     "/usr/share/licenses/jupyter-podman/LICENSE")
 
 problems = []
@@ -81,7 +83,9 @@ def commercial_npm_package(path):
 loader = glob.glob("/usr/lib/*-linux-gnu/ld-linux-*.so.*")[0]
 linked = [p for p in glob.glob("/usr/bin/*") + glob.glob("/usr/local/bin/*") + glob.glob("/usr/lib/git-core/*")
           if os.path.isfile(p) and is_elf(p)]
-linked += ["/opt/pi/pi"]
+linked.remove("/usr/local/bin/pandoc")  # has every library in it, and the loader crashes on such a program
+linked += ["/opt/pi/pi", "/opt/node/bin/node"]
+linked += [p for p in glob.glob("/opt/openworker/lib/**/*.so*", recursive=True) if os.path.isfile(p) and is_elf(p)]
 linked += [p for p in glob.glob(f"{SITE}/**/*.so*", recursive=True) if os.path.isfile(p) and is_elf(p)]
 # That this check can fail: Pi's clipboard module for X11, whose library is not here, on purpose.
 if not unresolved(glob.glob("/opt/pi/native/linux/prebuilds/*/linux-platform-x11.node")[0]):
@@ -98,7 +102,7 @@ for name in PACKAGES:
     except Exception as e:  # noqa: BLE001  (whatever it is, the build has to stop and say so)
         problems.append(f"import {name}: {e!r}")
 
-for dist in importlib.metadata.distributions(path=[SITE]):
+for dist in importlib.metadata.distributions(path=[SITE, SITE.replace("/venv/", "/openworker/")]):
     name = re.sub(r"[-_.]+", "-", dist.name).lower()
     if COMMERCIAL_PACKAGES.match(name) or COMMERCIAL_TERMS.search(dist.read_text("METADATA") or ""):
         problems.append(f"a package under commercial terms: {name} {dist.version}")
@@ -149,6 +153,11 @@ if tuple(int(part) for part in curl.split(".")[:2]) < (8, 23):
 with open(f"{SITE}/jupyter_server_documents/rooms/yroom_file_api.py") as f:
     if "upstream PR #295" not in f.read():
         problems.append("jupyter-server-documents is not patched (patches/jsd295_hotfix.py)")
+
+# nbconvert takes the first exporter of a name that it finds: there has to be one of them. A new one may need what is not here.
+exporters = sorted(e.name for e in importlib.metadata.entry_points(group="nbconvert.exporters"))
+if exporters != ["asciidoc", "custom", "docx", "html", "latex", "markdown", "notebook", "odt", "pdf", "python", "rst", "script", "slides"]:
+    problems.append(f"nbconvert's exporters are {exporters}")
 
 with open("/opt/venv/constraints.txt") as f:
     pins = [line.split(";")[0].strip().partition("==") for line in f if "==" in line]

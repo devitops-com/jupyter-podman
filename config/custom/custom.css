@@ -1,14 +1,16 @@
-/* The right sidebar is the place of the agents: their terminals (labconfig/default_setting_overrides.json) and the chat panel
-   (patches/launcher.py). JupyterLab gives it 240 px, about 30 characters. This is about 70, or fewer in a small window;
+/* The right sidebar is the place of the agents: their terminals, the web agents (labconfig/default_setting_overrides.json) and
+   the chat panel (patches/launcher.py). JupyterLab gives it 240 px, about 30 characters. This is about 70, or fewer in a small window;
    dragging the sidebar's edge makes it wider. JupyterLab works out the sidebar's least width from the panel it shows, so
    the other panels keep theirs. */
 #jp-right-stack .jp-Terminal,
+#jp-right-stack .jp-ServerProxy,
 #jp-right-stack #JupyterlabChat\:sidepanel {
   min-width: min(560px, 40vw);
 }
 
-/* Two of the agents' logos in the Launcher are black, and would not be seen in a dark theme. */
+/* Three of the agents' logos in the Launcher are black, and would not be seen in a dark theme. */
 [data-jp-theme-light='false'] .jp-LauncherCard[title='Codex'] .jp-Launcher-kernelIcon,
-[data-jp-theme-light='false'] .jp-LauncherCard[title='GitHub Copilot CLI'] .jp-Launcher-kernelIcon {
+[data-jp-theme-light='false'] .jp-LauncherCard[title='GitHub Copilot CLI'] .jp-Launcher-kernelIcon,
+[data-jp-theme-light='false'] .jp-LauncherCard[title='OpenWork'] .jp-Launcher-kernelIcon {
   filter: invert(1);
 }

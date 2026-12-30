@@ -46,6 +46,18 @@ merge() {
 link() { [ -e "$2" ] || [ -L "$2" ] || ln -s "$1" "$2"; }              # link TARGET FILE: unless the user has one there
 installed() { [ -x "$HOME/.local/bin/$1" ]; }
 
+# Claude Code does not ask a server how long its model's context is, and guesses for a model that it does not know. Where its
+# settings name the model server that is asked here, it gets what that one says, in the place of what the settings say.
+claude_context() {
+    local file=$HOME/.claude/settings.json context
+    if [ ! -s "$file" ] || [ ! -s "$SERVED" ]; then return 0; fi
+    context=$(jq -r --slurpfile served "$SERVED" '(.env // {}) as $env | $served[0] | .url as $url
+        | select($env.ANTHROPIC_BASE_URL // "" | . == $url or startswith($url + "/"))
+        | [.models[] | select(.id == $env.ANTHROPIC_MODEL).context | numbers | tostring | select(. != $env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)][0] // empty' \
+        "$file" 2> /dev/null) || return 0
+    [ -z "$context" ] || merge "$file" --arg context "$context" '.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = $context'
+}
+
 # --- the model server, for OpenCode and Codex (Pi asks it itself: config/pi/index.ts) ------------------------------------
 # Its names for the models, and their contexts, come from the server itself. One that does not answer is taken to serve
 # what it did last time. All of it ends up in configuration files: OpenCode would put a file's content in the place of a
@@ -57,7 +69,8 @@ part_models() {
     if [ -n "$url" ]; then
         if models=$(curl -fsS -m 5 -H @<(printf 'Authorization: Bearer %s\n' "${key:-none}") "$url/v1/models" | jq -ce '
                 [.data[] | {id: (.id | strings | select(test("^[A-Za-z0-9./~_][A-Za-z0-9._:/@+ ~-]*$"))),
-                            context: ([.context_length, .max_model_len | numbers | floor] | first)}] | select(length > 0)'); then
+                            context: ([.context_length, .max_model_len | numbers | floor] | first),
+                            reads: [.architecture.input_modalities? | arrays | .[] | strings | {image: "image", file: "pdf"}[.] | values]}] | select(length > 0)'); then
             jq -nc --arg url "$url" --argjson models "$models" '{$url, $models}' > "$SERVED.$$"             # $$: two terminals may do this at once
             mv "$SERVED.$$" "$SERVED"
             say "model server $url: $(jq -r 'map("\(.id) (context: \(.context // "not said"))") | join(", ")' <<< "$models")"
@@ -84,7 +97,8 @@ part_models() {
         | if $url == "" then del(.providers) else
             .providers.local.settings.baseURL = $url + "/v1"
             | if $models == [] then . else .providers.local.models = ($models | map((.context // 32768) as $context
-                | {key: .id, value: {limit: {$context, output: ([16384, ($context / 4 | floor)] | min)}}}) | from_entries) end
+                | {key: .id, value: ({limit: {$context, output: ([16384, ($context / 4 | floor)] | min)}}
+                    + if (.reads // []) != [] then {capabilities: {tools: true, input: (["text"] + .reads), output: ["text"]}} else {} end)}) | from_entries) end
             | .providers.local *= ($user.providers.local? // {}) end
         | .mcp.servers.jupyter *= ($user.mcp.servers.jupyter? // {})' /opt/config/opencode.json > "$RUN_DIR/opencode.json.$$"
     mv "$RUN_DIR/opencode.json.$$" "$RUN_DIR/opencode.json"
@@ -105,6 +119,7 @@ part_models() {
         "default_tools_approval_mode = \"approve\"",
         "[mcp_servers.jupyter.env]", "JUPYTER_RUNTIME_DIR = \"/tmp/jupyter-runtime\""' > "$RUN_DIR/codex.toml.$$"
     mv "$RUN_DIR/codex.toml.$$" "$RUN_DIR/codex.toml"
+    claude_context
     return "$answer"
 }
 
@@ -166,6 +181,7 @@ part_claude() {
             warn "the host's settings.json is not valid JSON: Claude Code keeps the settings it has"
         fi
     fi
+    claude_context
     merge "$dir/settings.json" '.permissions.allow = (((.permissions.allow // []) + ["mcp__jupyter"]) | unique)'
     # At user scope the server is there for every session, without a question. Trust in /work: the first session would
     # ask otherwise, and hold the status line back.

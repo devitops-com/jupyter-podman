@@ -5,6 +5,7 @@
 !change_feed
 !harness
 !janitor
+!exporters
 !patches
 !config
 !image

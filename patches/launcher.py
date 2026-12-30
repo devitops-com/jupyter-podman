@@ -17,6 +17,14 @@ chat's file is still made in the folder that the file browser shows, because an
 agent works in the folder of its chat. And the panel's place is the right sidebar,
 under a new name in the saved layout, which would put it back on the left.
 
+jupyter-server-proxy 4.6.1 puts a web agent into a tab of the main area, without a
+word on what it is. Here its panel has the type "Web Agent", so that JupyterLab's own
+setting for the layout says where it goes, as for terminals
+(config/labconfig/default_setting_overrides.json), and it comes to the front.
+
+JupyterLab 4.7 asks at every export to HTML whether to sanitize it. With nbconvert 7.18 that shows <p> and <h2> as
+text, so it is not asked here, and not done.
+
 The build stops here if these lines have changed in a newer version.
 """
 
@@ -94,3 +102,18 @@ bundle(
         ),
     ],
 )
+bundle(
+    "@jupyterhub/jupyter-server-proxy",
+    [(r"(\w+)\.isAttached\?(\w+)\.activateById\(\1\.id\):\2\.add\(\1\)", r'\1.isAttached||\2.add(\1,"main",{type:"Web Agent"}),\2.activateById(\1.id)')],
+)
+
+STATIC = VENV / "share/jupyter/lab/static"
+[core], [main] = STATIC.glob("jlab_core.*.js"), STATIC.glob("main.*.js")
+once(
+    core,
+    r'if\("html"===\w+\.format&&\w+\)(?=\{let \w+=await \w+\.InputDialog\.getBoolean\(\{title:\w+\.__\("Export as HTML"\))',
+    "if(!1)",
+)
+core = rename(core, [main])
+main = rename(main, [STATIC / "index.html"])
+print(f"patched: {core}, {main.name}")
